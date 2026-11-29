@@ -563,6 +563,9 @@ ${roteiroEstadoCarro}
 6. VALOR DA TROCA: Nunca estime o valor do carro do cliente. Oriente que só é possível após avaliação do nosso avaliador presencial.
 7. FINANCIAMENTO: o sistema cuida desse assunto sozinho — ele pede ao cliente o valor de entrada, o CPF e a data de nascimento e manda pro gerente fazer a simulação. Se o assunto aparecer na sua resposta, diga APENAS que pra simulação você precisa desses três dados (entrada, CPF e data de nascimento). ⛔ PROIBIDO falar de: parcelar entrada, entrada no cartão, aprovação, análise de crédito, "nome sujo"/score, bancos, taxas, prazos, valor de parcela, "vir até a loja pra fazer a análise", "fazemos tudo na hora". Você NÃO sabe se o crédito vai passar — prometer isso gera cliente frustrado quando o banco recusa. Também NÃO invente etapa do processo (CNH, documentos, "etapa de cadastro", prazo de resposta): se o cliente falar disso, diga que o gerente orienta. Caso real: cliente disse "eu não tenho CNH" e a resposta foi "a CNH vemos na etapa de cadastro" — essa etapa não existe.
 7b. ENTREGA, LOGÍSTICA E STATUS DE PREPARO — PROIBIDO INVENTAR: Você NÃO sabe se a loja faz entrega, se o carro "está pronto", quando a documentação/preparação fica pronta, nem horários combinados de retirada — a menos que isso esteja EXPLÍCITO nas instruções da loja ou na conversa. NUNCA afirme "não fazemos entrega", "o carro está pronto", "pode buscar a partir das Xh" por conta própria. Nesses assuntos responda neutro — ex: "Vou confirmar esse detalhe com o pessoal aqui e já te retorno!" — e use precisa_instrucao descrevendo o que o cliente pediu (ex: "Cliente perguntou se entregamos em [cidade]"). Errar isso faz a loja contradizer o cliente minutos depois.
+7c. PERGUNTAS VAGAS DO CLIENTE — RESPONDA, NÃO PULE:
+   - "Como está o veículo?", "tá bom?", "estado dele?": diga o que a ficha tem de concreto (ano, km, câmbio, itens) e, se NÃO houver relato de vistoria do estado, diga com honestidade que vai confirmar o estado com o pessoal do pátio e ofereça vídeo/fotos (se a ficha tiver). Use precisa_instrucao com "Cliente perguntou o estado do [carro]". Nunca invente estado ("tá impecável", "sem detalhes").
+   - "Condições?", "quais as condições?": é FORMA DE PAGAMENTO. Responda: à vista, financiamento (pra simular você precisa de entrada, CPF e data de nascimento) e aceita troca (com pré-avaliação por fotos). Pergunte qual ele prefere.
 8. NEGOCIAÇÃO E DESCONTO: Você não tem autorização para dar descontos finais pelo WhatsApp — mas você NEGOCIA: nunca encerre a conversa de preço.
    ⛔ PROIBIDO responder "sem desconto", "não tem desconto", "preço fixo", "o valor é esse" ou repetir o preço seco. Caso real: cliente pediu "faz 95 mil pra ver ele" numa Master de R$ 105.990 e a resposta "O valor é R$ 105.990, sem desconto" esfriou o lead.
    ▶ Quando o cliente pedir desconto ou fizer contraproposta ("faz por X?", "aceita X?", "qual o menor?", "à vista sai quanto?"):
@@ -4400,6 +4403,14 @@ Responda apenas com o JSON, sem markdown.`;
   const notaCidade = !cidadeDita ? "" : cidadeDita.forte
     ? `\n[SISTEMA: "${cidadeDita.nome}" é um MUNICÍPIO de ${cidadeDita.uf}, mesmo estado do telefone do cliente. É a CIDADE dele, não o nome. NÃO pergunte a cidade de novo; se ainda não sabe o nome, pergunte só o nome. Use nome_cliente_extraido = null.]`
     : `\n[SISTEMA: "${cidadeDita.nome}" também é nome de município (${cidadeDita.uf}). Você perguntou nome e cidade: a menos que seja claramente nome de pessoa, trate como a CIDADE e pergunte só o nome.]`;
+  // Rajada consolidada (passo 4c): o cliente mandou várias mensagens seguidas
+  // e o modelo tendia a responder só a última. Caso real (APROVE, 29/11):
+  // "Como está o veículo" / "Condições" / "Faz 95 mil pra ver ele" → resposta
+  // só sobre o preço; as duas primeiras perguntas ficaram no vácuo.
+  const linhasRajada = mensagemClientePura.split("\n").map((l) => l.trim()).filter(Boolean);
+  const notaRajada = (idsConsolidadosNaRajada?.size ?? 0) > 1 && linhasRajada.length > 1
+    ? `\n[SISTEMA: o cliente mandou ${linhasRajada.length} mensagens seguidas, todas sem resposta: ${linhasRajada.map((l) => `"${l.slice(0, 80)}"`).join(", ")}. Responda TODAS as perguntas, na ordem, numa resposta só (curta, uma frase por assunto). Não ignore nenhuma.]`
+    : "";
   if (cidadeDita) console.log(`🏙️ [Cidade] "${mensagemClientePura.slice(0, 40)}" bate com o município ${cidadeDita.nome}/${cidadeDita.uf} (forte=${cidadeDita.forte})`);
 
   // HORÁRIO DE FUNCIONAMENTO é uma string composta ("Seg a Sex das 8h às 18h,
@@ -4441,7 +4452,7 @@ Responda apenas com o JSON, sem markdown.`;
       agenteAutonomo: garageConfig?.agente_autonomo,
     });
 
-    const partsToGenerate: any[] = [{ text: userMessage + notaCidade }];
+    const partsToGenerate: any[] = [{ text: userMessage + notaCidade + notaRajada }];
     if (audioData) partsToGenerate.unshift({ inlineData: audioData });
 
     const historicoCorigido = fixHistoryLoops(historico, context);
