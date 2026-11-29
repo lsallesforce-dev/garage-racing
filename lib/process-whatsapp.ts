@@ -6,6 +6,7 @@
 import { randomUUID } from "crypto";
 import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, parseGeminiJsonOuTexto, GEMINI_MODEL, GEMINI_FALLBACK_MODEL } from "@/lib/gemini";
 import { SchemaType, type ResponseSchema } from "@google/generative-ai";
+import { mandouPorEngano, RESPOSTA_ENGANO } from "@/lib/mensagem-engano";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { sendMetaMessage, sendMetaImage, sendMetaVideo, sendMetaAudio, sendMetaCtaButton, markMetaRead, baixarMidiaMeta, sendMetaAlertaTemplate, sendMetaTemplate } from "@/lib/meta";
 import {
@@ -542,6 +543,8 @@ Você: Eu que agradeço. Qualquer dúvida é só chamar.
 Siga estritamente este comportamento para as seguintes situações:
 
 0. ⛔ RESPONDER TUDO QUE FOI PERGUNTADO (REGRA ABSOLUTA): Se o cliente fez VÁRIAS perguntas na mesma mensagem (ex: "Consegue me enviar fotos, km e valor"), você DEVE responder TODAS elas em UMA SÓ resposta. NUNCA ignore parte da pergunta para fazer outra pergunta sua (ex: pedir o nome dele). Ordem correta: 1º responda o que foi perguntado, 2º se ainda não souber o nome, peça no FINAL da mesma mensagem. PROIBIDO desviar do que o cliente pediu para coletar o nome antes — isso é falha grave que faz o cliente repetir o pedido várias vezes.
+
+0b. CLIENTE MANDOU POR ENGANO: se o cliente disser que mandou a mensagem por engano, clicou/apertou sem querer, apertou no lugar errado, é número errado ou "não era pra você", ele NÃO é um lead. Responda UMA frase curta e cordial, deixando a porta aberta (ex.: "Sem problema! Se um dia quiser ver algum carro, é só chamar por aqui."). PROIBIDO: perguntar dúvida, nome, cidade, oferecer carro, foto ou visita, ou insistir. Use temperatura "FRIO" e acoes []. ⚠️ Isso NÃO vale pra erro de digitação, nome de carro trocado ("errei, queria o Civic") ou desculpa pela demora — aí o atendimento segue normal.
 
 ${roteiroSaudacao}
 ${roteiroEstadoCarro}
@@ -4597,6 +4600,21 @@ Responda apenas com o JSON, sem markdown.`;
           temperatura = parsed.temperatura;
         }
         resumo = parsed.resumo || "";
+
+        // Mandou por engano (Carmatti 29/11, City 2020: "Apertei no lugar errado"
+        // → IA perguntou "Qual sua dúvida sobre o City?"). Não é lead: FRIO, e se
+        // o modelo ainda insistiu com pergunta, troca pela resposta pronta. O
+        // cron de follow-up encerra o ciclo pelo mesmo detector.
+        if (mandouPorEngano(mensagemClientePura)) {
+          temperatura = "FRIO";
+          resumo = `Cliente avisou que mandou por engano: "${mensagemClientePura.slice(0, 80)}"`;
+          if (/\?/.test(aiResponse)) {
+            console.log(`🙅 [Engano] ${phone} — modelo insistiu ("${aiResponse.slice(0, 80)}") → resposta pronta`);
+            aiResponse = RESPOSTA_ENGANO;
+          } else {
+            console.log(`🙅 [Engano] ${phone} — cliente mandou por engano, resposta curta mantida`);
+          }
+        }
 
         // Contraproposta / pedido de desconto = lead QUENTE, sem depender do
         // Gemini. Caso real (APROVE, 29/11, Master 2017): "Faz 95 mil pra ver

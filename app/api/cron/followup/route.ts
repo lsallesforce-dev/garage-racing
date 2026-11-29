@@ -29,6 +29,7 @@
 //  10. Salva mensagem no histórico, incrementa followup_count e atualiza ultimo_followup
 
 import { NextRequest, NextResponse } from "next/server";
+import { mandouPorEngano } from "@/lib/mensagem-engano";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { sendMetaMessage, dentroJanela24h } from "@/lib/meta";
 import { sendAvisaMessage } from "@/lib/avisa";
@@ -121,6 +122,9 @@ function conversaEncerradaPeloCliente(
       .trim();
 
     if (!texto) continue;
+
+    // Mandou por engano / clicou sem querer: não é lead, não insistir.
+    if (mandouPorEngano(texto)) return `engano: ${texto.slice(0, 70)}`;
 
     for (const pattern of CONVERSA_ENCERRADA_PATTERNS) {
       if (pattern.test(texto)) {
