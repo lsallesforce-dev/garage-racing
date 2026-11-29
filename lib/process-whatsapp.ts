@@ -1306,6 +1306,17 @@ async function veiculosCitadosNoTexto(texto: string, tenantUserId: string): Prom
  *  ancorada no início deixava a legenda inteira passar como fala do cliente — o
  *  lead da Carmatti que só disse "Tenho interesse no TORO!" recebeu de cara o
  *  pedido de CPF, e o preço do anúncio virou "entrada" (04/10 e 05/10). */
+// Cliente pedindo desconto ou fazendo contraproposta. Recebe o texto do
+// cliente já SEM o bloco do anúncio (que traz "De R$ X por R$ Y").
+// Não pega "mil km" nem a coleta de financiamento (essa sai antes, no 10d).
+export function propostaDoCliente(texto: string): boolean {
+  const t = (texto || "").toLowerCase().replace(/\d+(?:[.,]\d+)*\s*(?:mil\s*)?km\b/g, " ");
+  if (/\b(desconto|descontinho|menor (pre[çc]o|valor)|[uú]ltimo (pre[çc]o|valor)|abaixar?\b|baixar? (o|um|mais|esse|pra)|chorad|negoci[ao]|melhor (pre[çc]o|valor|proposta)|proposta)/.test(t)) return true;
+  if (/\b(faz|faria|fecha|fecharia|aceita|aceitaria|consegue|conseguiria|deixa|deixaria|sai|sairia|vende|venderia|pega|pegaria|topa)\b[^.?!\n]{0,30}?(\b\d{2,3}(?:[.,]\d{3})*\s*(?:mil|k)\b|\b\d{2,3}[.,]\d{3}\b|r\$\s*\d)/.test(t)) return true;
+  if (/(\ba|à) vista\b[^.?!\n]{0,25}\b(sai|fica|faz|quanto)\b/.test(t)) return true;
+  return false;
+}
+
 function semBlocosDeContexto(msg: string): string {
   return msg
     .replace(/\[(?:Contexto do link|Lead veio do anúncio|Veículo identificado pelo anúncio|Mercado Livre:)[\s\S]*?\]\s*/g, "")
@@ -4362,6 +4373,7 @@ Responda apenas com o JSON, sem markdown.`;
   let resumo = "";
   let temperatura: Temperatura = "FRIO";
   let alertaGerenteJaEnviado = false; // dedup: evita alerta duplicado (Gemini + keyword)
+  let propostaNesteTurno = false;
 
   // Determina saudação correta com base na hora de Brasília (timezone explícito — robusto em qualquer runtime)
   const horaBrasilia = parseInt(new Date().toLocaleString("pt-BR", { hour: "numeric", hour12: false, timeZone: "America/Sao_Paulo" }), 10);
@@ -4518,6 +4530,19 @@ Responda apenas com o JSON, sem markdown.`;
           temperatura = parsed.temperatura;
         }
         resumo = parsed.resumo || "";
+
+        // Contraproposta / pedido de desconto = lead QUENTE, sem depender do
+        // Gemini. Caso real (APROVE, 29/11, Master 2017): "Faz 95 mil pra ver
+        // ele" saiu MORNO e o gerente não soube. QUENTE dispara o briefing ao
+        // vendedor/gerente (passo 14); se o lead já era QUENTE, avisa abaixo.
+        if (propostaDoCliente(mensagemLower)) {
+          console.log(`💰 [Proposta] ${phone} — "${mensagemLower.slice(0, 80)}" → QUENTE (Gemini disse ${temperatura})`);
+          temperatura = "QUENTE";
+          if (!resumo || !/propo|desconto|valor/i.test(resumo)) {
+            resumo = `Cliente fez proposta/pediu desconto: "${mensagemClientePura.slice(0, 120)}"${resumo ? ` · ${resumo}` : ""}`;
+          }
+          propostaNesteTurno = true;
+        }
 
         // ── SHADOW MODE (Fase 2) — mede, NÃO executa ─────────────────────────
         // O modelo passou a declarar em `acoes` o que o cliente está pedindo.
@@ -5310,6 +5335,21 @@ Retorne JSON estrito:
 
   // ── 14. Transbordo com Briefing (QUENTE) — só dispara na transição para QUENTE ─
   const eraPreviamenteQuente = (lead as any)?.status === "QUENTE";
+  if (propostaNesteTurno && eraPreviamenteQuente && !alertaGerenteJaEnviado && gerentePhone && lead) {
+    const vf = veiculoPrincipal ?? topVeiculos[0] ?? null;
+    const precoVf = vf?.preco_sugerido ? ` (anunciado R$ ${Number(vf.preco_sugerido).toLocaleString("pt-BR")})` : "";
+    await sendAlertComLink(
+      gerentePhone,
+      `💰 *PROPOSTA DO CLIENTE*\n\n` +
+      `👤 Cliente: ${nomeCliente || phone}\n` +
+      `📱 Número: +${phone}\n` +
+      `🚗 Veículo: ${vf ? `${vf.marca} ${vf.modelo}` : "veículo em negociação"}${precoVf}\n\n` +
+      `💬 "${mensagemClientePura.slice(0, 300)}"\n\n` +
+      `👉 Responda a esta mensagem com a contraproposta para o agente passar ao cliente.`,
+      phone
+    ).catch((err: any) => console.error("❌ Alerta de proposta não entregue:", err?.message?.slice(0, 300)));
+    alertaGerenteJaEnviado = true;
+  }
   if (temperatura === "QUENTE" && !eraPreviamenteQuente && lead) {
     // Usa veiculoPrincipal (carro real em negociação) — topVeiculos[0] pode ser diferente
     const topVeiculo = veiculoPrincipal ?? topVeiculos[0];
