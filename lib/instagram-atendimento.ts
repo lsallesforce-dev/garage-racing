@@ -20,7 +20,7 @@ import { logWebhookError } from "@/lib/error-log";
 import { CONFIG_GARAGE_SELECT } from "@/lib/config-garage";
 import { assinaturaAtiva } from "@/lib/assinatura";
 import { cleanModelo } from "@/lib/marketing-kit";
-import { geminiFlashSales, geminiFlashFallback, parseGeminiJson } from "@/lib/gemini";
+import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, JSON_ESTRITO } from "@/lib/gemini";
 import {
   type IgCreds, type IgComentario,
   type RedeSocial, waIdSocial, perfilIg, ehEnvioDoSistema,
@@ -303,7 +303,11 @@ async function comentarioDeComprador(texto: string, prompt = PROMPT_COMENTARIO):
   const t = texto.trim().slice(0, 400);
   if (!t) return false;
   const chamar = async (model: typeof geminiFlashSales) => {
-    const r = await model.generateContent(prompt + JSON.stringify(t));
+    const r = await model.generateContent({
+      contents: [{ role: "user", parts: [{ text: prompt + JSON.stringify(t) }] }],
+      systemInstruction: JSON_ESTRITO,
+      generationConfig: { responseMimeType: "application/json" },
+    });
     const parsed = parseGeminiJson(r.response.text().replace(/```json|```/g, "").trim());
     return parsed?.interessado === true && (Number(parsed?.confianca) || 0) >= 0.7;
   };

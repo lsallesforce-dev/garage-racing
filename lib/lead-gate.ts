@@ -16,7 +16,7 @@
 //      motivou isso, 33 dos 38 leads tinham origem='whatsapp' (sem rastro),
 //      então origem sozinha deixaria ~87% dos leads mudos.
 
-import { geminiFlashSales, geminiFlashFallback, parseGeminiJson } from "@/lib/gemini";
+import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, JSON_ESTRITO } from "@/lib/gemini";
 
 /**
  * Origens que provam que o contato veio de um canal de venda — quem clicou num
@@ -73,7 +73,11 @@ export async function classificarLead(
   if (!texto) return { lead: false, confianca: 0 };
 
   const chamar = async (model: typeof geminiFlashSales) => {
-    const r = await model.generateContent(PROMPT + JSON.stringify(texto));
+    const r = await model.generateContent({
+      contents: [{ role: "user", parts: [{ text: PROMPT + JSON.stringify(texto) }] }],
+      systemInstruction: JSON_ESTRITO,
+      generationConfig: { responseMimeType: "application/json" },
+    });
     const raw = r.response.text().replace(/```json|```/g, "").trim();
     // parseGeminiJson: o Gemini deixa control char literal dentro de string
     const parsed = parseGeminiJson(raw);

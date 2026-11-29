@@ -12,7 +12,7 @@
 // ou pedido de preço/negociação), faz HANDOFF para um humano.
 // =============================================================================
 
-import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, GEMINI_MODEL, GEMINI_FALLBACK_MODEL } from "@/lib/gemini";
+import { geminiFlashSales, geminiFlashFallback, parseGeminiJsonOuTexto, GEMINI_MODEL, GEMINI_FALLBACK_MODEL } from "@/lib/gemini";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import type { Prospect, ProspectMensagem } from "@/lib/prospeccao-types";
 import { aplicarFunilAnuncio, semPrecoFrio } from "@/lib/prospeccao-funil";
@@ -731,8 +731,9 @@ const GEMINI_FORA: RespostaProspeccao = {
 };
 
 // ─── Saneamento da saída do Gemini ───────────────────────────────────────────
-function parseResposta(jsonText: string): RespostaProspeccao {
-  const parsed = parseGeminiJson(jsonText);
+function parseResposta(jsonText: string): RespostaProspeccao & { textoPuro?: boolean } {
+  // 3.5 Flash-Lite às vezes devolve só a frase, sem JSON: vira { resposta, _textoPuro }.
+  const parsed = parseGeminiJsonOuTexto(jsonText, "resposta");
 
   const temperatura: ProspeccaoTemperatura =
     typeof parsed.temperatura === "string" && VALID_TEMPERATURAS.includes(parsed.temperatura)
@@ -749,6 +750,7 @@ function parseResposta(jsonText: string): RespostaProspeccao {
     .trim();
 
   return {
+    ...(parsed._textoPuro ? { textoPuro: true } : {}),
     resposta,
     temperatura,
     qualificado: parsed.qualificado === true,
@@ -887,12 +889,25 @@ export async function gerarRespostaProspeccao({
 
   // Mesma blindagem do B2C: o Gemini às vezes devolve JSON quebrado (control char
   // cru) ou válido porém sem "resposta" — re-gera 1x antes de desistir.
+  let ultimoTextoPuro: (RespostaProspeccao & { textoPuro?: boolean }) | null = null;
   for (let tentativa = 1; tentativa <= 2; tentativa++) {
     const texto = await chamarGemini();
-    if (texto === null) return GEMINI_FORA;
+    if (texto === null) {
+      if (ultimoTextoPuro) { const { textoPuro: _tp, ...limpo } = ultimoTextoPuro; return travar(limpo); }
+      return GEMINI_FORA;
+    }
     try {
       const r = parseResposta(texto);
-      if (r.resposta) return travar(r);
+      if (r.resposta && r.textoPuro && tentativa === 1) {
+        console.warn(`⚠️ [prospeccao] resposta veio em TEXTO PURO (sem JSON) — re-gerando 1x: ${texto.slice(0, 120)}`);
+        ultimoTextoPuro = r;
+        continue;
+      }
+      if (r.resposta) {
+        if (r.textoPuro) console.warn("⚠️ [prospeccao] retry também sem JSON — usando o texto puro como resposta");
+        const { textoPuro: _tp, ...limpo } = r;
+        return travar(limpo);
+      }
       console.warn(`⚠️ [prospeccao] JSON veio sem "resposta" (tentativa ${tentativa}/2)`);
     } catch (err) {
       console.warn(`⚠️ [prospeccao] Falha ao parsear JSON do Gemini (tentativa ${tentativa}/2):`, err);
@@ -940,6 +955,11 @@ export async function gerarRespostaProspeccao({
     return { ...r, resposta: f.resposta, bloco_produto: f.blocoProduto, pergunta_final: f.perguntaFinal, handoff: f.handoff, motivo_handoff: f.motivo };
   }
 
+  if (ultimoTextoPuro) {
+    console.warn("⚠️ [prospeccao] retry sem resposta válida — usando o texto puro da 1ª tentativa");
+    const { textoPuro: _tp, ...limpo } = ultimoTextoPuro;
+    return travar(limpo);
+  }
   console.error("❌ [prospeccao] Gemini sem resposta válida após 2 tentativas — pedindo reenvio ao prospect.");
   return FALLBACK_REENVIO;
 }

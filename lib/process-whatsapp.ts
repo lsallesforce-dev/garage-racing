@@ -4,7 +4,8 @@
 
 
 import { randomUUID } from "crypto";
-import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, GEMINI_MODEL, GEMINI_FALLBACK_MODEL } from "@/lib/gemini";
+import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, parseGeminiJsonOuTexto, GEMINI_MODEL, GEMINI_FALLBACK_MODEL } from "@/lib/gemini";
+import { SchemaType, type ResponseSchema } from "@google/generative-ai";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { sendMetaMessage, sendMetaImage, sendMetaVideo, sendMetaAudio, sendMetaCtaButton, markMetaRead, baixarMidiaMeta, sendMetaAlertaTemplate, sendMetaTemplate } from "@/lib/meta";
 import {
@@ -359,6 +360,42 @@ interface BuildPromptParams {
   modoRepasse?: boolean | null;
   enderecoConviteAtivo?: boolean | null;
   agenteAutonomo?: boolean | null;
+}
+
+/**
+ * Schema da resposta do agente (o mesmo contrato do [AÇÃO REQUERIDA] do prompt).
+ * Só `responseMimeType: "application/json"` não basta no 3.5 Flash-Lite: ele às
+ * vezes devolve a frase pro cliente em texto puro (Carmatti 29/11 → "pode repetir").
+ * Com o schema a saída é restrita ao JSON.
+ */
+export const AGENTE_RESPONSE_SCHEMA: ResponseSchema = {
+  type: SchemaType.OBJECT,
+  properties: {
+    resposta: { type: SchemaType.STRING },
+    veiculo_id_foco: { type: SchemaType.STRING, nullable: true },
+    temperatura: { type: SchemaType.STRING, format: "enum", enum: ["FRIO", "MORNO", "QUENTE"] },
+    resumo: { type: SchemaType.STRING },
+    nome_cliente_extraido: { type: SchemaType.STRING, nullable: true },
+    precisa_instrucao: { type: SchemaType.STRING, nullable: true },
+    acoes: {
+      type: SchemaType.ARRAY,
+      items: {
+        type: SchemaType.OBJECT,
+        properties: {
+          tipo: { type: SchemaType.STRING, format: "enum", enum: ["enviar_fotos", "enviar_video"] },
+          veiculo_id: { type: SchemaType.STRING, nullable: true },
+          partes: { type: SchemaType.ARRAY, items: { type: SchemaType.STRING } },
+        },
+        required: ["tipo"],
+      },
+    },
+  },
+  required: ["resposta", "temperatura", "resumo", "acoes"],
+};
+
+/** Lê a saída do agente: JSON → JSON embrulhado → texto puro (`_textoPuro`). */
+export function lerRespostaAgente(text: string): any {
+  return parseGeminiJsonOuTexto(text, "resposta");
 }
 
 export function buildSystemInstruction(p: BuildPromptParams): string {
@@ -4459,7 +4496,7 @@ Responda apenas com o JSON, sem markdown.`;
     const chatRequest = {
       contents: [...historicoCorigido, { role: "user", parts: partsToGenerate }],
       systemInstruction,
-      generationConfig: { responseMimeType: "application/json" },
+      generationConfig: { responseMimeType: "application/json", responseSchema: AGENTE_RESPONSE_SCHEMA },
     };
 
     // Circuit breaker: se Gemini acumulou falhas recentes, responde imediatamente
@@ -4505,7 +4542,26 @@ Responda apenas com o JSON, sem markdown.`;
       let jsonResponseText = "";
       try {
         jsonResponseText = result.response.text();
-        let parsed = parseGeminiJson(jsonResponseText);
+        let parsed = lerRespostaAgente(jsonResponseText);
+
+        // Veio texto puro (o 3.5 Flash-Lite às vezes ignora o formato): tenta 1x
+        // pegar o JSON completo (temperatura, foco, precisa_instrucao). Se ainda
+        // vier texto, a frase em si é a resposta — melhor que "pode repetir".
+        if (parsed?._textoPuro) {
+          console.warn(`⚠️ [Gemini] resposta veio em TEXTO PURO (sem JSON) — re-gerando 1x: ${jsonResponseText.slice(0, 160)}`);
+          try {
+            const retry = await geminiFlashSales.generateContent(chatRequest);
+            const retryParsed = lerRespostaAgente(retry.response.text());
+            if (!retryParsed?._textoPuro && retryParsed?.resposta && String(retryParsed.resposta).trim()) {
+              parsed = retryParsed;
+              console.log("✅ Retry trouxe JSON válido");
+            } else {
+              console.warn("⚠️ [Gemini] retry também sem JSON — usando o texto puro como resposta ao cliente");
+            }
+          } catch (e) {
+            console.warn("⚠️ [Gemini] retry do texto puro falhou — usando o texto puro:", String(e).slice(0, 120));
+          }
+        }
 
         // Retry 1x se o Gemini devolveu JSON sem texto em "resposta" (glitch ocasional de
         // formato — o modelo está vivo, só engasgou). Evita mandar mensagem de erro ao cliente.
@@ -4513,7 +4569,7 @@ Responda apenas com o JSON, sem markdown.`;
           console.warn("⚠️ Gemini retornou resposta vazia — re-gerando 1x");
           try {
             const retry = await geminiFlashSales.generateContent(chatRequest);
-            const retryParsed = parseGeminiJson(retry.response.text());
+            const retryParsed = lerRespostaAgente(retry.response.text());
             if (retryParsed?.resposta && String(retryParsed.resposta).trim()) {
               parsed = retryParsed;
               console.log("✅ Retry trouxe resposta válida");

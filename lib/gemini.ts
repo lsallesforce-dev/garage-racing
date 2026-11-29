@@ -89,6 +89,38 @@ export function parseGeminiJson(text: string): any {
   }
 }
 
+/**
+ * Lê a resposta de um agente conversacional que DEVERIA vir em JSON com um campo
+ * de texto (`campo`, ex. "resposta"). O 3.5 Flash-Lite às vezes ignora o
+ * responseMimeType e devolve só a frase pro cliente ("Isso, ele é motor 2.0 flex
+ * normal, não é híbrido...") — Carmatti 29/11. Ordem:
+ *  1. JSON direto (parseGeminiJson);
+ *  2. JSON embrulhado em texto/```json``` → recorta do 1º "{" ao último "}";
+ *  3. linguagem natural sem cara de JSON → { [campo]: texto, _textoPuro: true }.
+ * Lança só se for lixo (vazio, ou parece JSON quebrado — aí não dá pra mandar
+ * pro cliente).
+ */
+export function parseGeminiJsonOuTexto(text: string, campo = "resposta"): any {
+  const bruto = (text ?? "").trim();
+  try {
+    const j = parseGeminiJson(bruto);
+    if (j && typeof j === "object") return j;
+  } catch { /* segue */ }
+  const ini = bruto.indexOf("{");
+  const fim = bruto.lastIndexOf("}");
+  if (ini >= 0 && fim > ini) {
+    try {
+      const j = parseGeminiJson(bruto.slice(ini, fim + 1));
+      if (j && typeof j === "object") return j;
+    } catch { /* segue */ }
+  }
+  const pareceJson = /^[{\[`]/.test(bruto) || new RegExp(`"${campo}"\\s*:`).test(bruto);
+  if (!bruto || pareceJson || bruto.length > 2000) {
+    throw new Error(`Saída do Gemini não é JSON nem texto aproveitável: ${bruto.slice(0, 120)}`);
+  }
+  return { [campo]: bruto, _textoPuro: true };
+}
+
 // Dimensão do vetor. TEM que bater com a coluna `veiculos.embedding`, que é
 // vector(1536) desde a era OpenAI — por isso 1536 e não o default do modelo.
 // gemini-embedding-001 é MRL: truncar pra 1536 é suportado oficialmente.
