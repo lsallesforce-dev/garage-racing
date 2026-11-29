@@ -6,6 +6,7 @@
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GEMINI_MODEL } from "@/lib/gemini";
 import { buscarFipe } from "@/lib/fipe";
 import { fraseDoDia } from "@/lib/frases-motivacionais";
 
@@ -62,7 +63,7 @@ export async function buscarMediaWeb(
 ): Promise<string | null> {
   try {
     const model = genAI.getGenerativeModel(
-      { model: "gemini-2.5-flash", tools: [{ googleSearch: {} } as any] },
+      { model: GEMINI_MODEL, tools: [{ googleSearch: {} } as any] },
       { apiVersion: "v1beta" },
     );
 

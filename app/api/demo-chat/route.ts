@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GEMINI_MODEL } from "@/lib/gemini";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { rateLimit } from "@/lib/redis";
 
@@ -77,7 +78,7 @@ REGRAS IMPORTANTES:
 - Mantenha respostas curtas e objetivas (máx 3 parágrafos)`;
 
     const model = genAI.getGenerativeModel(
-      { model: "gemini-2.5-flash", systemInstruction },
+      { model: GEMINI_MODEL, systemInstruction },
       { apiVersion: "v1beta" }
     );
 

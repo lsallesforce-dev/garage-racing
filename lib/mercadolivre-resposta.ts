@@ -96,7 +96,7 @@ export async function gerarRespostaML(
     contents: [{ role: "user" as const, parts: [{ text: prompt(pergunta, fichaCarro(carro, tituloAnuncio, precoAnuncio), loja) }] }],
     // Sem maxOutputTokens: no 2.5 o "pensamento" conta no limite e a resposta volta vazia.
     // O tamanho é controlado no prompt e no corte de limparRespostaML.
-    generationConfig: { temperature: 0.3 },
+    // (temperature removida: o 3.5 Flash-Lite ignora.)
   };
   try {
     let texto: string;

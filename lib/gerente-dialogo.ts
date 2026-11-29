@@ -20,7 +20,7 @@
 // Mensagem que não é sobre cliente nenhum ("oi", "bom dia") segue o caminho antigo.
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { geminiFlashSales, parseGeminiJson } from "@/lib/gemini";
+import { geminiFlashSales, parseGeminiJson, JSON_ESTRITO } from "@/lib/gemini";
 import { getGerenteFoco, setGerenteFoco, invalidateHistory } from "@/lib/redis";
 import { dentroJanela24h } from "@/lib/meta";
 
@@ -96,7 +96,8 @@ REGRAS da mensagem_cliente:
   try {
     const r = await geminiFlashSales.generateContent({
       contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: { responseMimeType: "application/json", temperature: 0.2 },
+      systemInstruction: JSON_ESTRITO,
+      generationConfig: { responseMimeType: "application/json" },
     });
     const j = parseGeminiJson(r.response.text());
     const intencoes: Intencao[] = ["ja_passou", "reprovado", "aprovado", "adiado", "instrucao", "parar_ia", "outro"];

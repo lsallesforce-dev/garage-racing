@@ -5,6 +5,7 @@
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GEMINI_MODEL } from "@/lib/gemini";
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
 
 const r2 = new S3Client({
@@ -28,7 +29,7 @@ const OPENAI_API_KEY = process.env.OPENAI_API_KEY!;
 // ─── 1. Roteiro via Gemini ────────────────────────────────────────────────────
 async function gerarRoteiro(veiculo: any): Promise<string> {
   const model = genAI.getGenerativeModel(
-    { model: "gemini-2.5-flash" },
+    { model: GEMINI_MODEL },
     { apiVersion: "v1beta" }
   );
 

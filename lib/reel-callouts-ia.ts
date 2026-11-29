@@ -16,7 +16,7 @@
 // DESCARTADO — string vazia é resultado legítimo e não quebra o render
 // (ClipScene não desenha o lower-third sem callout).
 
-import { geminiFlashSales, geminiFlashFallback, parseGeminiJson } from "@/lib/gemini";
+import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, GEMINI_MODEL } from "@/lib/gemini";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { SHOT_TAKES, normalizarTag } from "@/lib/marketing-shotlist";
 import { curtaOpcional } from "@/lib/reel-callouts";
@@ -301,7 +301,7 @@ export async function gerarCalloutsPorTake(
   const req = {
     contents: [{ role: "user" as const, parts: [{ text: prompt }] }],
     systemInstruction: SYSTEM,
-    generationConfig: { responseMimeType: "application/json", temperature: 0.4 },
+    generationConfig: { responseMimeType: "application/json" },
   };
 
   let texto: string;
@@ -403,7 +403,7 @@ export async function salvarCallouts(
   const payload: CalloutsSalvos = {
     versao: CALLOUTS_VERSAO,
     gerado_em: new Date().toISOString(),
-    modelo: "gemini-2.5-flash",
+    modelo: GEMINI_MODEL,
     ficha_hash: fichaHash(veiculo),
     takes,
   };

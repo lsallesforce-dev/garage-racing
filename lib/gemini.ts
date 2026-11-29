@@ -1,19 +1,60 @@
-import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GoogleGenerativeAI, type GenerativeModel } from "@google/generative-ai";
 
 const apiKey = process.env.GEMINI_API_KEY!;
 const genAI = new GoogleGenerativeAI(apiKey);
 
-// ✅ Modelo principal (pago) com fallback gratuito em caso de 429
-export const geminiFlashSales = genAI.getGenerativeModel(
-  { model: "gemini-2.5-flash" },
-  { apiVersion: "v1beta" }
-);
+// ─── IDs dos modelos — trocar SÓ aqui ──────────────────────────────────────
+// Migrado de gemini-2.5-flash em 29/11/2026: o Google redireciona o 2.5 Flash pro
+// 3.5 Flash-Lite em 01/12/2026 (mesmo preço). O 3.5 Flash-Lite é mais rígido:
+//  - `thinkingBudget` numérico dá HTTP 400 → usar `thinkingConfig.thinkingLevel`
+//    ("minimal" | "low" | "medium" | "high");
+//  - `temperature`/`topP`/`topK` são ignorados → determinismo vem do prompt;
+//  - requisição que TERMINA com turno "model" (prefill) dá HTTP 400;
+//  - `candidateCount > 1` dá 400. `googleSearch` (grounding) funciona.
+export const GEMINI_MODEL = "gemini-3.5-flash-lite";
+// Fallback do 429. gemini-2.0-flash foi desligado (404 desde nov/2026).
+export const GEMINI_FALLBACK_MODEL = "gemini-3.1-flash-lite";
 
-// Fallback quando principal atinge 429 — gemini-2.0-flash (lite está descontinuado/404)
-export const geminiFlashFallback = genAI.getGenerativeModel(
-  { model: "gemini-2.0-flash" },
+/**
+ * Trava contra o HTTP 400 "Requests ending with a model turn are not supported".
+ * Se o `contents` de uma requisição terminar em turno "model" (ex.: correção
+ * sintética anexada ao fim do histórico), acrescenta um turno "user" neutro.
+ * Hoje nenhum caminho faz isso — é rede de segurança pra não cegar o agente.
+ */
+export function semPrefillDoModelo<T>(request: T): T {
+  const r = request as any;
+  const contents = r && typeof r === "object" && Array.isArray(r.contents) ? r.contents : null;
+  if (!contents || contents.length === 0 || contents[contents.length - 1]?.role !== "model") return request;
+  console.warn("⚠️ [gemini] requisição terminava com turno do modelo — anexando turno user neutro");
+  return { ...r, contents: [...contents, { role: "user", parts: [{ text: "(continue)" }] }] };
+}
+
+/**
+ * System instruction pras extrações/classificações em JSON. No 3.5 Flash-Lite a
+ * `temperature` é ignorada, então o determinismo que o `temperature: 0` dava
+ * tem que vir do prompt.
+ */
+export const JSON_ESTRITO =
+  "Você é um extrator determinístico. Responda SOMENTE com um único objeto JSON válido, " +
+  "exatamente no formato pedido, sem texto antes ou depois, sem markdown e sem comentários. " +
+  "Para a mesma entrada, devolva sempre a mesma saída. Não invente: o que a entrada não traz é null.";
+
+function comTrava(model: GenerativeModel): GenerativeModel {
+  const original = model.generateContent.bind(model);
+  model.generateContent = ((req: any, opts?: any) => original(semPrefillDoModelo(req), opts)) as any;
+  return model;
+}
+
+export const geminiFlashSales = comTrava(genAI.getGenerativeModel(
+  { model: GEMINI_MODEL },
   { apiVersion: "v1beta" }
-);
+));
+
+// Fallback quando o principal atinge 429.
+export const geminiFlashFallback = comTrava(genAI.getGenerativeModel(
+  { model: GEMINI_FALLBACK_MODEL },
+  { apiVersion: "v1beta" }
+));
 
 /**
  * JSON.parse tolerante à saída do Gemini. O modelo às vezes deixa caracteres de controle

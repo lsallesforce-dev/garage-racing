@@ -12,7 +12,7 @@
 // ou pedido de preço/negociação), faz HANDOFF para um humano.
 // =============================================================================
 
-import { geminiFlashSales, geminiFlashFallback, parseGeminiJson } from "@/lib/gemini";
+import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, GEMINI_MODEL, GEMINI_FALLBACK_MODEL } from "@/lib/gemini";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import type { Prospect, ProspectMensagem } from "@/lib/prospeccao-types";
 import { aplicarFunilAnuncio, semPrecoFrio } from "@/lib/prospeccao-funil";
@@ -871,7 +871,7 @@ export async function gerarRespostaProspeccao({
       return result.response.text();
     } catch (primaryError: any) {
       if (primaryError?.status === 429) {
-        console.warn("⚠️ [prospeccao] gemini-2.5-flash atingiu spending cap, tentando fallback...");
+        console.warn(`⚠️ [prospeccao] ${GEMINI_MODEL} atingiu spending cap, tentando fallback ${GEMINI_FALLBACK_MODEL}...`);
       } else {
         console.error("❌ [prospeccao] Erro no modelo principal, tentando fallback:", primaryError);
       }

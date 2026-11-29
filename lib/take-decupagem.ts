@@ -211,7 +211,9 @@ Use "outra" quando o trecho não for nenhum dos rótulos (mão na frente da lent
 Para CADA trecho devolva ATÉ 3 candidatos, do mais provável ao menos provável, com confiança de 0 a 1. Dar alternativas importa: rótulos vizinhos se confundem (traseira × porta-malas, lateral × lateral traseira, painel × multimídia) e quem monta a sequência final precisa poder escolher a combinação que faz sentido no conjunto.
 
 Responda SOMENTE com JSON:
-{"segmentos":[{"i":0,"candidatos":[{"tag":"...","confianca":0.9},{"tag":"...","confianca":0.4}]}]}`;
+{"segmentos":[{"i":0,"candidatos":[{"tag":"...","confianca":0.9},{"tag":"...","confianca":0.4}]}]}
+
+Saída determinística: só o JSON acima, sem texto fora dele; para os mesmos frames, a mesma classificação.`;
 
 interface Palpite { i: number; tag: string; confianca: number }
 
@@ -235,7 +237,7 @@ async function classificar(arquivo: string, segs: Segmento[], dir: string): Prom
   const req = {
     contents: [{ role: "user" as const, parts: [{ text: prompt }, ...partes] }],
     systemInstruction: SYSTEM_CLASSIF,
-    generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
+    generationConfig: { responseMimeType: "application/json" },
   };
 
   let texto: string;

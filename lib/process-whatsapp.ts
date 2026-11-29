@@ -4,7 +4,7 @@
 
 
 import { randomUUID } from "crypto";
-import { geminiFlashSales, geminiFlashFallback, parseGeminiJson } from "@/lib/gemini";
+import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, GEMINI_MODEL, GEMINI_FALLBACK_MODEL } from "@/lib/gemini";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { sendMetaMessage, sendMetaImage, sendMetaVideo, sendMetaAudio, sendMetaCtaButton, markMetaRead, baixarMidiaMeta, sendMetaAlertaTemplate, sendMetaTemplate } from "@/lib/meta";
 import {
@@ -4430,7 +4430,7 @@ Responda apenas com o JSON, sem markdown.`;
       await circuitRecordSuccess("gemini");
     } catch (primaryError: any) {
       if (primaryError?.status === 429) {
-        console.warn("⚠️ gemini-2.5-flash atingiu spending cap, tentando fallback...");
+        console.warn(`⚠️ ${GEMINI_MODEL} atingiu spending cap, tentando fallback ${GEMINI_FALLBACK_MODEL}...`);
         try {
           result = await geminiFlashFallback.generateContent(chatRequest);
           await circuitRecordSuccess("gemini");
@@ -4442,7 +4442,7 @@ Responda apenas com o JSON, sem markdown.`;
             // inteiro. Até agora isso só existia no log da Vercel, que rotaciona.
             await logWebhookError({
               tenantUserId, phone, etapa: "gemini_indisponivel",
-              erro: "429 no gemini-2.5-flash E no fallback 2.0 — provável cota/billing",
+              erro: `429 no ${GEMINI_MODEL} E no fallback ${GEMINI_FALLBACK_MODEL} — provável cota/billing`,
             }).catch(() => {});
           } else {
             await circuitRecordFailure("gemini");

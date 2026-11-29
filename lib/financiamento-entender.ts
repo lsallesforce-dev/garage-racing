@@ -13,7 +13,7 @@
 // o texto que vai pro cliente continua vindo de modelos fixos, porque a IA
 // falando livremente de crédito foi o problema que criou o coletor.
 
-import { geminiFlashSales, geminiFlashFallback, parseGeminiJson } from "@/lib/gemini";
+import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, JSON_ESTRITO } from "@/lib/gemini";
 import {
   cpfValido, dataValida, formatarReais, faltando, montarRespostaColeta, nomeCompletoValido,
   type ColetaFinanciamento, type Extraido, type PerguntaFin,
@@ -81,7 +81,8 @@ Nunca invente. Campo que a mensagem não traz = null.`;
 async function chamar(prompt: string): Promise<string> {
   const req = {
     contents: [{ role: "user", parts: [{ text: prompt }] }],
-    generationConfig: { responseMimeType: "application/json", temperature: 0 },
+    systemInstruction: JSON_ESTRITO,
+    generationConfig: { responseMimeType: "application/json" },
   };
   try {
     return (await geminiFlashSales.generateContent(req)).response.text();
@@ -315,7 +316,9 @@ Devolva só o JSON: {"outro_assunto": "TODAS as outras perguntas, copiadas com a
     const texto = await Promise.race([
       geminiFlashSales.generateContent({
         contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0, thinkingConfig: { thinkingBudget: 0 } } as any,
+        systemInstruction: JSON_ESTRITO,
+        // 3.5 Flash-Lite: thinkingBudget numérico dá 400 → thinkingLevel "minimal".
+        generationConfig: { responseMimeType: "application/json", thinkingConfig: { thinkingLevel: "minimal" } } as any,
       }).then((r) => r.response.text()),
       new Promise<never>((_, rej) => setTimeout(() => rej(new Error("timeout 5s")), 5000)),
     ]);

@@ -3,6 +3,7 @@ import { supabaseAdmin } from "@/lib/supabase-admin";
 import { requireAuth, getEffectiveUserId } from "@/lib/api-auth";
 import { gateLimiteCarros } from "@/lib/plano-servidor";
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GEMINI_MODEL } from "@/lib/gemini";
 import { cambioDoNomeFipe, textoConformeCambio } from "@/lib/cambio";
 import { getClient } from "@/lib/redis";
 
@@ -103,7 +104,7 @@ async function enriquecerComGemini(dadosPlaca: {
   pontos_fortes_venda: string[];
   detalhes: string;
 }> {
-  const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash", apiVersion: "v1beta" } as any);
+  const model = genAI.getGenerativeModel({ model: GEMINI_MODEL, apiVersion: "v1beta" } as any);
 
   const prompt = `Você é um especialista em veículos brasileiros com conhecimento detalhado de fichas técnicas e equipamentos de série/opcionais de cada versão.
 

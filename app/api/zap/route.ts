@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/api-auth";
 import { GoogleGenerativeAI } from "@google/generative-ai";
+import { GEMINI_MODEL } from "@/lib/gemini";
 import { readFileSync } from "fs";
 import { join } from "path";
 
@@ -24,7 +25,7 @@ export async function POST(req: NextRequest) {
 
     // systemInstruction deve ser definido no modelo, não no startChat
     const model = genAI.getGenerativeModel(
-      { model: "gemini-2.5-flash", systemInstruction: getManual() },
+      { model: GEMINI_MODEL, systemInstruction: getManual() },
       { apiVersion: "v1beta" }
     );
 

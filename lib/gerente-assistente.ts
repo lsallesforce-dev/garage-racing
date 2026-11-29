@@ -11,7 +11,7 @@
 // Vendedor só enxerga os leads dele (leads.vendedor_id).
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { geminiFlashSales, parseGeminiJson } from "@/lib/gemini";
+import { geminiFlashSales, parseGeminiJson, JSON_ESTRITO } from "@/lib/gemini";
 import { qstash } from "@/lib/qstash";
 
 type Intencao = "info_carro" | "fotos_carro" | "status_lead" | "leads_hoje" | "reabordar" | "ajuda" | "outro";
@@ -46,7 +46,8 @@ busca = null quando não houver.`;
   try {
     const r = await geminiFlashSales.generateContent({
       contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: { responseMimeType: "application/json", temperature: 0 },
+      systemInstruction: JSON_ESTRITO,
+      generationConfig: { responseMimeType: "application/json" },
     });
     const j = parseGeminiJson(r.response.text());
     const ok: Intencao[] = ["info_carro", "fotos_carro", "status_lead", "leads_hoje", "reabordar", "ajuda", "outro"];
