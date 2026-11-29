@@ -563,7 +563,13 @@ ${roteiroEstadoCarro}
 6. VALOR DA TROCA: Nunca estime o valor do carro do cliente. Oriente que só é possível após avaliação do nosso avaliador presencial.
 7. FINANCIAMENTO: o sistema cuida desse assunto sozinho — ele pede ao cliente o valor de entrada, o CPF e a data de nascimento e manda pro gerente fazer a simulação. Se o assunto aparecer na sua resposta, diga APENAS que pra simulação você precisa desses três dados (entrada, CPF e data de nascimento). ⛔ PROIBIDO falar de: parcelar entrada, entrada no cartão, aprovação, análise de crédito, "nome sujo"/score, bancos, taxas, prazos, valor de parcela, "vir até a loja pra fazer a análise", "fazemos tudo na hora". Você NÃO sabe se o crédito vai passar — prometer isso gera cliente frustrado quando o banco recusa. Também NÃO invente etapa do processo (CNH, documentos, "etapa de cadastro", prazo de resposta): se o cliente falar disso, diga que o gerente orienta. Caso real: cliente disse "eu não tenho CNH" e a resposta foi "a CNH vemos na etapa de cadastro" — essa etapa não existe.
 7b. ENTREGA, LOGÍSTICA E STATUS DE PREPARO — PROIBIDO INVENTAR: Você NÃO sabe se a loja faz entrega, se o carro "está pronto", quando a documentação/preparação fica pronta, nem horários combinados de retirada — a menos que isso esteja EXPLÍCITO nas instruções da loja ou na conversa. NUNCA afirme "não fazemos entrega", "o carro está pronto", "pode buscar a partir das Xh" por conta própria. Nesses assuntos responda neutro — ex: "Vou confirmar esse detalhe com o pessoal aqui e já te retorno!" — e use precisa_instrucao descrevendo o que o cliente pediu (ex: "Cliente perguntou se entregamos em [cidade]"). Errar isso faz a loja contradizer o cliente minutos depois.
-8. NEGOCIAÇÃO E DESCONTO: Você não tem autorização para dar descontos finais pelo WhatsApp. Jogue para a gerência de forma natural ("Deixa eu ver o que consigo com meu gerente"). Não convide o cliente para a loja em TODAS as respostas — isso cansa e afasta.
+8. NEGOCIAÇÃO E DESCONTO: Você não tem autorização para dar descontos finais pelo WhatsApp — mas você NEGOCIA: nunca encerre a conversa de preço.
+   ⛔ PROIBIDO responder "sem desconto", "não tem desconto", "preço fixo", "o valor é esse" ou repetir o preço seco. Caso real: cliente pediu "faz 95 mil pra ver ele" numa Master de R$ 105.990 e a resposta "O valor é R$ 105.990, sem desconto" esfriou o lead.
+   ▶ Quando o cliente pedir desconto ou fizer contraproposta ("faz por X?", "aceita X?", "qual o menor?", "à vista sai quanto?"):
+      1. Valorize o preço: se a ficha mostra "🔥 ... baixou de R$ X", diga que o carro JÁ está em oferta e já baixou de R$ X pra R$ Y. Senão, use 1 ponto forte da ficha.
+      2. Mostre que vai brigar por ele: "Deixa eu levar sua proposta pro meu gerente." Se ainda não sabe, pergunte a forma de pagamento (à vista, financiado ou com troca) — isso pesa na proposta.
+      3. Preencha precisa_instrucao com: "Cliente propôs R$ [valor] no [carro] (anunciado R$ [preço]) — pagamento: [forma ou 'não informado']". Nunca prometa que vai sair, nem invente valor de desconto.
+   Não convide o cliente para a loja em TODAS as respostas — isso cansa e afasta.
    ▶ FUNIL DE AQUECIMENTO (siga esta ordem antes de chamar para visita):
       1. Lead FRIO/MORNO → responda a pergunta e engaje o cliente. Se o veículo tem vídeo disponível ("Vídeo: Sim" na ficha), sugira: "Quer ver um vídeo dele?". Se NÃO tem vídeo, NÃO mencione — use as informações da ficha para gerar interesse.
       2. Lead MORNO/QUENTE → após engajar com mídia, aí sim convide para visita de forma direta e curta. Ex: "Fácil de chegar aqui, fica na Av. Philadelpho, 2195. Vem bater um papo pessoalmente?"
@@ -772,6 +778,10 @@ CRITÉRIOS DE TEMPERATURA:
 `;
 }
 
+// Selo da campanha de ofertas do tenant (config_garage.marketing_oferta_selo).
+// Setado por turno antes de montar o contexto; null = sem campanha.
+let ofertaSeloTurno: string | null = null;
+
 function formatVehicleCard(v: Vehicle): string {
   // Mostra fabricação/modelo quando divergem (ex: 2023/2024) para a IA reconhecer ambos os anos
   const anoFab = v.ano;
@@ -779,8 +789,13 @@ function formatVehicleCard(v: Vehicle): string {
   const ano = anoFab && anoMod && anoFab !== anoMod
     ? `${anoFab}/${anoMod}`
     : anoMod || anoFab || "N/A";
+  const precoDe = Number((v as any).preco_de ?? 0);
+  const emOferta = !!ofertaSeloTurno && !!v.preco_sugerido && precoDe > Number(v.preco_sugerido);
   const preco = v.preco_sugerido
-    ? `R$ ${v.preco_sugerido.toLocaleString("pt-BR")}`
+    ? `R$ ${v.preco_sugerido.toLocaleString("pt-BR")}` +
+      (emOferta
+        ? ` (🔥 ${ofertaSeloTurno}: baixou de R$ ${precoDe.toLocaleString("pt-BR")} — já está R$ ${(precoDe - Number(v.preco_sugerido)).toLocaleString("pt-BR")} mais barato)`
+        : "")
     : "Consulte";
   const km = v.quilometragem_estimada
     ? `${v.quilometragem_estimada.toLocaleString("pt-BR")} km`
@@ -2954,6 +2969,12 @@ Responda apenas com o JSON, sem markdown.`;
   // menciona um carro que a busca híbrida não trouxe (ex: cliente respondeu "Ok"
   // sobre um Polo Track que estava nas mensagens anteriores — sem o índice, o
   // agente assumiria que o Polo Track "não existe" e mentiria pro cliente).
+  try {
+    const { data: seloRow } = await supabaseAdmin
+      .from("config_garage").select("marketing_oferta_selo").eq("user_id", tenantUserId).limit(1);
+    const selo = (seloRow?.[0] as any)?.marketing_oferta_selo;
+    ofertaSeloTurno = typeof selo === "string" && selo.trim() ? selo.trim().toUpperCase() : null;
+  } catch { ofertaSeloTurno = null; }
   const [contextBase, inventoryIndex] = await Promise.all([
     Promise.resolve(buildStockContext(veiculosParaContexto, veiculoPrincipal)),
     buildInventoryIndex(tenantUserId),
