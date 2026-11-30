@@ -17,7 +17,8 @@ const REGRAS: RegExp[] = [
   /\bmelhor(?:a|ar|aria)\b[^.?!\n]{0,20}\b(?:preco|valor|pouco|pouquinho)\b/,
   new RegExp(String.raw`\b${PEDE}\b[^.?!\n]{0,15}\bmelhorar\b`),
   // "baixar um pouco", "abaixa o preço", "enxuga no preço"
-  /\b(?:a?baix(?:a|ar|aria)|abat(?:e|er)|reduz(?:ir)?|enxug(?:a|ar))\b[^.?!\n]{0,15}\b(?:preco|valor|pouco|pouquinho)\b/,
+  // (não "km mais baixa nesse valor" nem "reduz um pouco", que é da parcela)
+  /(?<!mais )\b(?:a?baix(?:a|ar|aria)|abat(?:e|er)|reduzir|enxug(?:a|ar))\b[^.?!\n]{0,15}\b(?:preco|valor|pouco|pouquinho)\b/,
   new RegExp(String.raw`\b(?:a?baixa|a?baixar)\s+(?:pra|para|por)\s+${VALOR}`),
   // "faz um pouquinho menos", "não sai mais barato?"
   /\b(?:faz|faria|fazem|consegue\w*|sai|deixa)\b[^.?!\n]{0,15}\b(?:menos|mais barato|mais em conta)\b/,
@@ -30,7 +31,8 @@ const REGRAS: RegExp[] = [
   new RegExp(String.raw`\b(?:faz|faria|fecha|fecho|fecharia|aceita|aceitaria|consegue|conseguiria|chega|chegar|deixa|deixaria|topa)\b[^.?!\n]{0,22}?\b${VALOR}`),
   new RegExp(String.raw`\b(?:sai|sairia|vende|venderia|pago|compro|levo)\s+(?:ela |ele )?(?:por|em)\s+${VALOR}`),
   /\b(?:faz|fecha|aceita|topa)\s+(?:por\s+|em\s+)?\d{2,3}\s*\?*\s*$/m,
-  new RegExp(String.raw`\b${VALOR}[^.?!\n]{0,12}\b(?:dinheiro|a\s?vista|pix)\b`),
+  // sem "-" nem ":" no meio: conta bancária "cc 111.944-3 ... pix"
+  new RegExp(String.raw`\b${VALOR}(?!-)[^.?!\n:\-]{0,12}\b(?:dinheiro|a\s?vista|pix)\b`),
   // "à vista sai quanto?", "quanto você faz no dinheiro?"
   /\ba\s?vista\b[^.?!\n]{0,20}\b(?:sai|fica|faz|fazem|cai)\b/,
   /\ba\s?vista\b[^.?!\n]{0,20}\bquanto\b/,
