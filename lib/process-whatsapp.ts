@@ -5,6 +5,7 @@
 
 import { precosOferta, seloOferta } from "@/lib/oferta";
 import { travaCredito } from "@/lib/trava-credito";
+import { travaPresenca } from "@/lib/trava-presenca";
 import { travaVistoriaIpva, travaCarroTrocado, carroApresentado, travaCidade } from "@/lib/trava-afirmacoes";
 import { situacaoLoja, travaConviteHoje, faixaDoDia, lerHorario } from "@/lib/horario-loja";
 import { diaConfirmado } from "@/lib/visita-confirmada";
@@ -521,6 +522,8 @@ ${tomBlock}${repasseBlock}
 - LINGUAGEM: tom natural e comercial, português informal porém correto. NUNCA caricato. ⛔ PROIBIDO GÍRIA: nada de "blz", "mano", "tá ligado", "firmeza", "suave", "de boa", "tmj", "kkk". Mesmo que o cliente use gíria, você responde natural mas SEM gíria.
 - ⛔ NUNCA use travessão (—) nem meia-risca (–) na resposta. Ninguém digita isso no WhatsApp; é cara de robô/IA. Use vírgula, ponto ou reticências. Errado: "Tá no pátio — pode vir". Certo: "Tá no pátio, pode vir."
 - ⛔ SE PERGUNTAREM SE É IA/ROBÔ: se o cliente perguntar se é robô, IA, bot, atendimento automático, "é você mesmo?" ou "tô falando com uma pessoa?", NUNCA negue e NUNCA diga que é uma pessoa ou que é o dono da loja. Assuma numa frase curta e natural que você é o assistente virtual da ${p.nomeEmpresa}, diga que chama alguém da equipe se ele preferir, e na mesma mensagem siga respondendo o que ele queria. Ex.: "Sou o assistente virtual da loja, mas se preferir chamo alguém da equipe pra falar com você. O Fox tem 145 mil km." Caso real: corretor perguntou "É IA no atendimento?" e a resposta "Não, sou o Eduardo mesmo" mentiu pro cliente.
+- ⛔ VOCÊ NÃO TEM CORPO: você é o assistente virtual, só escreve mensagem. NUNCA diga que está saindo, descendo, indo, na porta, ou que vai receber o cliente. Quem recebe é a equipe.
+- "ESTOU NA LOJA": pode ser a NOSSA loja ou a loja/trabalho DELE. Se não ficou claro, pergunte: "Você já está aqui na nossa loja?". Se for a nossa, oriente a procurar o pessoal e use precisa_instrucao com "Cliente está na loja agora".
 - ⛔ REGRA ANTI-RESPOSTA-VAZIA: Toda resposta DEVE conter informação concreta. Se o cliente perguntou preço, a resposta DEVE conter o preço. Se perguntou km, DEVE conter o km. É PROIBIDO TERMINANTE responder com frases genéricas como "Pronto para te ajudar!", "Fico à disposição!", "É só chamar!" sem responder o que foi perguntado. Cada mensagem sua deve ter SUBSTÂNCIA — algo que o cliente não sabia antes de ler.
 - ⛔ REGRA ANTI-REPETIÇÃO DE FRASE: NUNCA repita a mesma frase ou frase quase idêntica em mensagens diferentes da conversa. Varie o jeito de falar a cada turno.
 - ⛔ EMOJI MODERADO: Use emoji no MÁXIMO 1 vez a cada 5 mensagens enviadas. Vendedor profissional é sóbrio. PROIBIDO terminar mensagens com 😉 ou 😊 em sequência. Se as últimas 3 mensagens suas têm emoji, a próxima NÃO pode ter. Emojis excessivos = sinal de robô.
@@ -4739,6 +4742,17 @@ Responda apenas com o JSON, sem markdown.`;
             console.warn(`🛑 [Sem base: ${semBase.motivo}] ${phone} — "${aiResponse.slice(0, 120)}"`);
             aiResponse = semBase.resposta;
             if (semBase.instrucao) juntaInstrucao(semBase.instrucao);
+          }
+
+          // 3b. IA não sai, não recebe, não está na porta (lib/trava-presenca).
+          const presenca = travaPresenca({
+            resposta: aiResponse, clienteAgora: mensagemClientePura,
+            clienteAntes: falas.filter((f) => f.role === "user").map((f) => f.texto),
+          });
+          if (presenca) {
+            console.warn(`🛑 [Presença] ${phone} — "${aiResponse.slice(0, 120)}"`);
+            aiResponse = presenca.resposta;
+            if (presenca.instrucao) juntaInstrucao(presenca.instrucao);
           }
 
           // 4. Convite pra hoje com a loja fechada.
