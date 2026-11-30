@@ -3,6 +3,8 @@
 // Executado via after() no webhook — não bloqueia o 200 OK para a Meta
 
 
+import { precosOferta, seloOferta } from "@/lib/oferta";
+import { travaCredito } from "@/lib/trava-credito";
 import { randomUUID } from "crypto";
 import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, parseGeminiJsonOuTexto, GEMINI_MODEL, GEMINI_FALLBACK_MODEL } from "@/lib/gemini";
 import { SchemaType, type ResponseSchema } from "@google/generative-ai";
@@ -600,8 +602,10 @@ ${roteiroEstadoCarro}
 5. CARRO NA TROCA — DUAS SITUAÇÕES DISTINTAS:
    a) PERGUNTA SIMPLES sobre se aceita troca ("aceita troca?", "vocês fazem troca?", "tem troca?", "trocam?"): confirme que sim e CONVIDE A ENVIAR FOTOS para uma pré-avaliação. Ex: "Aceitamos sim! A avaliação final é presencial, mas se quiser já adiantar, é só me mandar fotos do seu carro pra uma pré-avaliação." ⚠️ NÃO use precisa_instrucao.
    b) INTENÇÃO REAL de trocar ("tenho um HRV 2020 pra dar", "quero trocar meu carro X", "vou dar meu Y na troca", cliente forneceu o próprio veículo): confirme que aceita e PEÇA FOTOS do carro pra uma pré-avaliação. Ex: "Aceitamos seu [carro] na troca! A avaliação final é presencial. Pode me enviar fotos dele pra uma pré-avaliação?" NÃO precisa de precisa_instrucao — quando o cliente ENVIAR as fotos, o sistema já encaminha automaticamente pro setor de avaliação e avisa o time.
+   c) CARRO DO CLIENTE AINDA FINANCIADO/ALIENADO: ⛔ NUNCA diga que aceita "mesmo financiado". Diga que o gerente confirma como fica a quitação, pergunte modelo, ano e quanto falta quitar, e use precisa_instrucao com "Cliente quer dar na troca carro financiado".
 6. VALOR DA TROCA: Nunca estime o valor do carro do cliente. Oriente que só é possível após avaliação do nosso avaliador presencial.
 7. FINANCIAMENTO: o sistema cuida desse assunto sozinho — ele pede ao cliente o valor de entrada, o CPF e a data de nascimento e manda pro gerente fazer a simulação. Se o assunto aparecer na sua resposta, diga APENAS que pra simulação você precisa desses três dados (entrada, CPF e data de nascimento). ⛔ PROIBIDO falar de: parcelar entrada, entrada no cartão, aprovação, análise de crédito, "nome sujo"/score, bancos, taxas, prazos, valor de parcela, "vir até a loja pra fazer a análise", "fazemos tudo na hora". Você NÃO sabe se o crédito vai passar — prometer isso gera cliente frustrado quando o banco recusa. Também NÃO invente etapa do processo (CNH, documentos, "etapa de cadastro", prazo de resposta): se o cliente falar disso, diga que o gerente orienta. Caso real: cliente disse "eu não tenho CNH" e a resposta foi "a CNH vemos na etapa de cadastro" — essa etapa não existe.
+   Cliente com restrição no CPF/nome sujo, ou querendo comprar no CNPJ: ⛔ NUNCA diga "dá sim", "fica tranquilo", "a gente dá um jeito", nem invente como é a análise ou os documentos. Diga que isso só o banco/gerente confirma e use precisa_instrucao. NÃO chame pra visita prometendo que vai dar certo: ele pode vir à toa.
 7b. ENTREGA, LOGÍSTICA E STATUS DE PREPARO — PROIBIDO INVENTAR: Você NÃO sabe se a loja faz entrega, se o carro "está pronto", quando a documentação/preparação fica pronta, nem horários combinados de retirada — a menos que isso esteja EXPLÍCITO nas instruções da loja ou na conversa. NUNCA afirme "não fazemos entrega", "o carro está pronto", "pode buscar a partir das Xh" por conta própria. Nesses assuntos responda neutro — ex: "Vou confirmar esse detalhe com o pessoal aqui e já te retorno!" — e use precisa_instrucao descrevendo o que o cliente pediu (ex: "Cliente perguntou se entregamos em [cidade]"). Errar isso faz a loja contradizer o cliente minutos depois.
 7c. PERGUNTAS VAGAS DO CLIENTE — RESPONDA, NÃO PULE:
    - "Como está o veículo?", "tá bom?", "estado dele?": diga o que a ficha tem de concreto (ano, km, câmbio, itens) e, se NÃO houver relato de vistoria do estado, diga com honestidade que vai confirmar o estado com o pessoal do pátio e ofereça vídeo/fotos (se a ficha tiver). Use precisa_instrucao com "Cliente perguntou o estado do [carro]". Nunca invente estado ("tá impecável", "sem detalhes").
@@ -821,23 +825,18 @@ CRITÉRIOS DE TEMPERATURA:
 `;
 }
 
-// Selo da campanha de ofertas do tenant (config_garage.marketing_oferta_selo).
-// Setado por turno antes de montar o contexto; null = sem campanha.
-let ofertaSeloTurno: string | null = null;
-
-function formatVehicleCard(v: Vehicle): string {
+function formatVehicleCard(v: Vehicle, selo: string): string {
   // Mostra fabricação/modelo quando divergem (ex: 2023/2024) para a IA reconhecer ambos os anos
   const anoFab = v.ano;
   const anoMod = (v as any).ano_modelo;
   const ano = anoFab && anoMod && anoFab !== anoMod
     ? `${anoFab}/${anoMod}`
     : anoMod || anoFab || "N/A";
-  const precoDe = Number((v as any).preco_de ?? 0);
-  const emOferta = !!ofertaSeloTurno && !!v.preco_sugerido && precoDe > Number(v.preco_sugerido);
+  const oferta = precosOferta(v);
   const preco = v.preco_sugerido
     ? `R$ ${v.preco_sugerido.toLocaleString("pt-BR")}` +
-      (emOferta
-        ? ` (🔥 ${ofertaSeloTurno}: baixou de R$ ${precoDe.toLocaleString("pt-BR")} — já está R$ ${(precoDe - Number(v.preco_sugerido)).toLocaleString("pt-BR")} mais barato)`
+      (oferta
+        ? ` (🔥 ${selo}: baixou de R$ ${oferta.de.toLocaleString("pt-BR")} — já está R$ ${(oferta.de - oferta.por).toLocaleString("pt-BR")} mais barato. Ao informar o preço pela primeira vez, diga "de R$ ${oferta.de.toLocaleString("pt-BR")} por R$ ${oferta.por.toLocaleString("pt-BR")}")`
         : "")
     : "Consulte";
   const km = v.quilometragem_estimada
@@ -998,7 +997,7 @@ async function buildInventoryIndex(tenantUserId: string): Promise<string> {
 
 // Monta o contexto de estoque com separação clara entre veículo em foco e alternativas.
 // Isso impede que o Gemini "decida" trocar de carro por conta própria ao ver outras opções.
-function buildStockContext(topVeiculos: Vehicle[], veiculoPrincipal: Vehicle | null): string {
+function buildStockContext(topVeiculos: Vehicle[], veiculoPrincipal: Vehicle | null, selo: string): string {
   // Se topVeiculos está vazio mas temos um carro em foco, usa o principal para não perder contexto.
   const veiculos = topVeiculos.length === 0 && veiculoPrincipal ? [veiculoPrincipal] : topVeiculos;
 
@@ -1013,7 +1012,7 @@ function buildStockContext(topVeiculos: Vehicle[], veiculoPrincipal: Vehicle | n
     sections.push(
       `=== VEÍCULO EM FOCO — ID ATUAL: ${veiculoPrincipal.id} ===\n` +
       `⚠️ REGRA: Toda referência a foto, vídeo, detalhes ou preço se aplica a ESTE carro (ID acima), a menos que o cliente mencione explicitamente outro.\n` +
-      formatVehicleCard(veiculoPrincipal)
+      formatVehicleCard(veiculoPrincipal, selo)
     );
 
     const alternativas = veiculos.filter((v) => v.id !== veiculoPrincipal.id);
@@ -1021,11 +1020,11 @@ function buildStockContext(topVeiculos: Vehicle[], veiculoPrincipal: Vehicle | n
       sections.push(
         `\n=== OUTROS VEÍCULOS DISPONÍVEIS ===\n` +
         `Mencione apenas se o cliente pedir outro carro. Preços são REAIS — responda imediatamente se perguntado.\n` +
-        alternativas.map(formatVehicleCard).join("\n\n")
+        alternativas.map((v) => formatVehicleCard(v, selo)).join("\n\n")
       );
     }
   } else {
-    sections.push(veiculos.map(formatVehicleCard).join("\n\n"));
+    sections.push(veiculos.map((v) => formatVehicleCard(v, selo)).join("\n\n"));
   }
 
   return sections.join("\n");
@@ -3023,14 +3022,14 @@ Responda apenas com o JSON, sem markdown.`;
   // menciona um carro que a busca híbrida não trouxe (ex: cliente respondeu "Ok"
   // sobre um Polo Track que estava nas mensagens anteriores — sem o índice, o
   // agente assumiria que o Polo Track "não existe" e mentiria pro cliente).
-  try {
-    const { data: seloRow } = await supabaseAdmin
-      .from("config_garage").select("marketing_oferta_selo").eq("user_id", tenantUserId).limit(1);
-    const selo = (seloRow?.[0] as any)?.marketing_oferta_selo;
-    ofertaSeloTurno = typeof selo === "string" && selo.trim() ? selo.trim().toUpperCase() : null;
-  } catch { ofertaSeloTurno = null; }
+  // Selo local ao turno: variável de módulo é compartilhada entre atendimentos
+  // concorrentes e o texto de uma loja podia sair no contexto de outra.
+  const { data: seloRow } = await supabaseAdmin
+    .from("config_garage").select("marketing_oferta_selo").eq("user_id", tenantUserId)
+    .order("created_at", { ascending: false }).limit(1);
+  const selo = seloOferta((seloRow?.[0] as any)?.marketing_oferta_selo);
   const [contextBase, inventoryIndex] = await Promise.all([
-    Promise.resolve(buildStockContext(veiculosParaContexto, veiculoPrincipal)),
+    Promise.resolve(buildStockContext(veiculosParaContexto, veiculoPrincipal, selo)),
     buildInventoryIndex(tenantUserId),
   ]);
   const context = contextBase + inventoryIndex;
@@ -4632,6 +4631,21 @@ Responda apenas com o JSON, sem markdown.`;
             resumo = `Cliente fez proposta/pediu desconto: "${mensagemClientePura.slice(0, 120)}"${resumo ? ` · ${resumo}` : ""}`;
           }
           propostaNesteTurno = true;
+        }
+
+        // Promessa de crédito / troca de carro financiado (ver lib/trava-credito)
+        const trava = travaCredito({
+          clienteAgora: mensagemClientePura,
+          clienteAntes: historico
+            .filter((h: any) => h?.role === "user")
+            .map((h: any) => semBlocosDeContexto(String(h?.parts?.[0]?.text ?? ""))),
+          resposta: aiResponse,
+        });
+        if (trava) {
+          console.log(`🛑 [Crédito] ${phone} — promessa bloqueada: "${aiResponse.slice(0, 120)}"`);
+          aiResponse = trava.resposta;
+          const jaTem = typeof parsed.precisa_instrucao === "string" && parsed.precisa_instrucao.trim() && parsed.precisa_instrucao.toLowerCase() !== "null";
+          parsed.precisa_instrucao = jaTem ? `${parsed.precisa_instrucao} · ${trava.instrucao}` : trava.instrucao;
         }
 
         // ── SHADOW MODE (Fase 2) — mede, NÃO executa ─────────────────────────

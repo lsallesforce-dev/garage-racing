@@ -332,7 +332,7 @@ export function renderCapa(opts: {
           position: "relative",
         }}
       >
-        {areaFoto({ foto, logoUri, logoFundo: opts.logoFundo, cfg, cor, mostraBranding, W, FOTO_H, GRAD_TOPO, GRAD_BASE, fotoY: opts.formato === "quadrado" ? "30%" : undefined, selo: oferta ? cfg.ofertaSelo! : undefined })}
+        {areaFoto({ foto, logoUri, logoFundo: opts.logoFundo, cfg, cor, mostraBranding, W, FOTO_H, GRAD_TOPO, GRAD_BASE, fotoY: opts.formato === "quadrado" ? "30%" : undefined, selo: oferta ? cfg.ofertaSelo : undefined })}
 
         {/* ── Painel de informações (base sólida — nunca cobre o carro) ── */}
         <div
@@ -548,7 +548,7 @@ export function renderSlide(opts: {
           position: "relative",
         }}
       >
-        {areaFoto({ foto, logoUri, cfg, cor, mostraBranding, W, FOTO_H, GRAD_TOPO, GRAD_BASE, brilhoFundo: 0.45, selo: oferta ? cfg.ofertaSelo! : undefined })}
+        {areaFoto({ foto, logoUri, cfg, cor, mostraBranding, W, FOTO_H, GRAD_TOPO, GRAD_BASE, brilhoFundo: 0.45, selo: oferta ? cfg.ofertaSelo : undefined })}
 
         <div
           style={{

@@ -4,6 +4,7 @@
 // Formato estudado nos perfis reais (APROVE: specs com emoji; Carmatti: preço + claim).
 
 import { geminiFlashSales, geminiFlashFallback, parseGeminiJson } from "@/lib/gemini";
+import { precosOferta, seloOferta } from "@/lib/oferta";
 
 export interface MarketingCfg {
   nome: string;
@@ -22,10 +23,9 @@ export interface MarketingCfg {
   fotoComMarca: boolean; // fotos já têm marca d'água da loja → não sobrepor logo
   /** Legenda no formato próprio da loja (migration 067). Ver gerarLegendaDoModelo. */
   legendaModelo: string | null;
-  /** Campanha de ofertas ligada (migration 078): texto do selo da capa, ex.
-   *  "MÊS DE OFERTAS". Com ele preenchido, carro com preco_de > preço sai na
-   *  capa/legenda como "DE R$ X POR R$ Y". NULL = campanha desligada. */
-  ofertaSelo: string | null;
+  /** Texto do selo da capa quando o carro está em oferta (ver lib/oferta). Quem
+   *  liga a oferta é o campo "Oferta mês" do carro, não este texto. */
+  ofertaSelo: string;
 }
 
 // Monta o MarketingCfg a partir da row de config_garage (mais recente do tenant).
@@ -56,23 +56,17 @@ export function cfgFromRow(row: any): MarketingCfg {
     legendaModelo: typeof row?.marketing_legenda_modelo === "string" && row.marketing_legenda_modelo.trim()
       ? row.marketing_legenda_modelo
       : null,
-    ofertaSelo: typeof row?.marketing_oferta_selo === "string" && row.marketing_oferta_selo.trim()
-      ? row.marketing_oferta_selo.trim().toUpperCase()
-      : null,
+    ofertaSelo: seloOferta(row?.marketing_oferta_selo),
   };
 }
 
 const reais = (n: number) => `R$ ${n.toLocaleString("pt-BR", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
 
-// "De R$ X por R$ Y": só com a campanha de ofertas ligada na loja, preço à mostra
-// e preco_de (preço antes da baixa, em REAIS) maior que o preço atual. Preço que
-// subiu ou igual não vira oferta.
+// "De R$ X por R$ Y": carro com "Oferta mês" preenchida e preço à mostra.
 export function ofertaDoVeiculo(v: any, cfg: MarketingCfg): { de: string; por: string } | null {
-  if (!cfg.ofertaSelo || !cfg.mostrarPreco) return null;
-  const por = Number(v?.preco_sugerido ?? 0);
-  const de = Number(v?.preco_de ?? 0);
-  if (!(por > 0) || !(de > por)) return null;
-  return { de: reais(de), por: reais(por) };
+  if (!cfg.mostrarPreco) return null;
+  const o = precosOferta(v);
+  return o ? { de: reais(o.de), por: reais(o.por) } : null;
 }
 
 export function formatFone(raw: string | null | undefined): string | null {

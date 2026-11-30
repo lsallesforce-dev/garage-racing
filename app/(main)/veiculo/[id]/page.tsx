@@ -721,7 +721,10 @@ export default function DetalheVeiculo() {
   // Tag Pátio
   const [showTagPatio, setShowTagPatio] = useState(false);
   const [showSalvoPopup, setShowSalvoPopup] = useState(false);
-  const precoDeEditado = useRef(false);
+  // Preços como o lojista vê, em centavos: venda = preço cheio; oferta = 0 se não
+  // houver. No banco, preco_sugerido = o que vale agora e preco_de = o cheio.
+  const [precoVenda, setPrecoVenda] = useState(0);
+  const [precoOferta, setPrecoOferta] = useState(0);
   const [vitrineSite, setVitrineSite] = useState("");
 
   // ── Carrega veículo ──────────────────────────────────────────────────────
@@ -734,7 +737,11 @@ export default function DetalheVeiculo() {
       .single()
       .then(({ data }) => {
         if (data) {
-          data.preco_sugerido = (data.preco_sugerido || 0) * 100;
+          data.preco_sugerido = Math.round((data.preco_sugerido || 0) * 100);
+          const cheio = Math.round(Number(data.preco_de || 0) * 100);
+          const emOferta = data.preco_sugerido > 0 && cheio > data.preco_sugerido;
+          setPrecoVenda(emOferta ? cheio : data.preco_sugerido);
+          setPrecoOferta(emOferta ? data.preco_sugerido : 0);
           setVeiculo(data);
         }
       });
@@ -885,11 +892,24 @@ export default function DetalheVeiculo() {
     await patch({ vendedor_responsavel_id: vid });
   };
 
+  const aplicarPrecos = (venda: number, oferta: number) => {
+    setPrecoVenda(venda);
+    setPrecoOferta(oferta);
+    const vale = oferta > 0 && oferta < venda ? oferta : venda;
+    setVeiculo((p: any) => ({ ...p, preco_sugerido: vale }));
+  };
+
   const handleSave = async () => {
+    if (precoOferta > 0 && precoOferta >= precoVenda) {
+      alert("A Oferta mês precisa ser menor que o Valor de venda. Para tirar a oferta, deixe o campo vazio.");
+      return;
+    }
+    if (precoOferta > 0 && precoOferta < precoVenda / 2 &&
+        !confirm("A Oferta mês está com menos da metade do Valor de venda. Está certo?")) return;
     setIsSaving(true);
     try {
       await patch({
-        preco_sugerido: veiculo.preco_sugerido / 100,
+        preco_sugerido: (precoOferta > 0 ? precoOferta : precoVenda) / 100,
         quilometragem_estimada: veiculo.quilometragem_estimada,
         cor: veiculo.cor,
         parcelas: veiculo.parcelas,
@@ -904,11 +924,8 @@ export default function DetalheVeiculo() {
         abaixo_fipe: veiculo.abaixo_fipe,
         de_repasse: veiculo.de_repasse,
         valor_fipe: veiculo.valor_fipe || null,
-        // Só manda o "de" quando foi mexido à mão: mandar sempre (null) impedia
-        // o servidor de guardar sozinho o preço antigo quando o preço baixa.
-        ...(precoDeEditado.current ? { preco_de: veiculo.preco_de || null } : {}),
+        ...("preco_de" in veiculo ? { preco_de: precoOferta > 0 ? precoVenda / 100 : null } : {}),
       });
-      precoDeEditado.current = false;
       setShowSalvoPopup(true);
     } catch {}
     setIsSaving(false);
@@ -1908,31 +1925,48 @@ export default function DetalheVeiculo() {
               {/* Preço */}
               <div>
                 <label className="text-[10px] font-black text-gray-400 uppercase tracking-widest block mb-4">
-                  Preço de Venda
+                  Valor de venda
                 </label>
                 <div className="relative">
                   <span className="absolute left-0 bottom-2 text-gray-300 font-mono font-bold text-xl">R$</span>
                   <input
                     type="text"
-                    value={
-                      !veiculo.preco_sugerido
-                        ? ""
-                        : new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2 }).format(
-                            veiculo.preco_sugerido / 100
-                          )
-                    }
-                    onChange={(e) => {
-                      const raw = e.target.value.replace(/\D/g, "");
-                      setVeiculo({ ...veiculo, preco_sugerido: raw === "" ? 0 : Number(raw) });
-                    }}
-                    className="w-full bg-transparent text-4xl font-mono font-black border-b border-gray-100 focus:border-red-600 outline-none pb-2 pl-10 transition-all text-gray-900"
+                    inputMode="numeric"
+                    value={!precoVenda ? "" : new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2 }).format(precoVenda / 100)}
+                    onChange={(e) => aplicarPrecos(Number(e.target.value.replace(/\D/g, "")), precoOferta)}
+                    className="w-full bg-transparent text-3xl tracking-tight font-mono font-black border-b border-gray-100 focus:border-red-600 outline-none pb-2 pl-10 transition-all text-gray-900"
                   />
                 </div>
+                {"preco_de" in veiculo && (
+                  <div className="mt-6">
+                    <label className="text-[10px] font-black text-red-600 uppercase tracking-widest block mb-3">
+                      Oferta mês
+                    </label>
+                    <div className="relative">
+                      <span className="absolute left-0 bottom-2 text-gray-300 font-mono font-bold text-xl">R$</span>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={!precoOferta ? "" : new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 2 }).format(precoOferta / 100)}
+                        onChange={(e) => aplicarPrecos(precoVenda, Number(e.target.value.replace(/\D/g, "")))}
+                        placeholder="sem oferta"
+                        className="w-full bg-transparent text-3xl tracking-tight font-mono font-black border-b border-gray-100 focus:border-red-600 outline-none pb-2 pl-10 transition-all text-red-600 placeholder:text-base placeholder:font-sans placeholder:font-bold placeholder:text-gray-300"
+                      />
+                    </div>
+                    <p className="mt-2 text-[11px] text-gray-400">
+                      {precoOferta > 0 && precoOferta >= precoVenda
+                        ? "A oferta precisa ser menor que o valor de venda."
+                        : precoOferta > 0
+                          ? `Sai como: de R$ ${(precoVenda / 100).toLocaleString("pt-BR")} por R$ ${(precoOferta / 100).toLocaleString("pt-BR")}`
+                          : "Preencha só se o carro estiver em promoção."}
+                    </p>
+                  </div>
+                )}
                 {/* FIPE editável — a placa (apibrasil) preenche, mas às vezes vem
                     errada/desatualizada; aqui o operador corrige. É o valor usado no
                     anúncio de repasse (resolverFipe em lib/repasse.ts). Salva junto no
                     handleSave (valor_fipe já está no patch + whitelist). */}
-                <div className="mt-3 flex items-center gap-2">
+                <div className="mt-5 flex items-center gap-2">
                   <span className="text-[10px] font-black text-gray-300 uppercase tracking-widest">FIPE</span>
                   <span className="text-gray-300 font-mono font-bold text-sm">R$</span>
                   <input
@@ -1947,27 +1981,6 @@ export default function DetalheVeiculo() {
                     className="w-32 bg-transparent text-sm font-mono font-bold text-gray-500 border-b border-gray-100 focus:border-red-600 outline-none pb-0.5 transition-all"
                   />
                 </div>
-                {/* "De" da oferta (migration 078). Na campanha de ofertas é
-                    preenchido sozinho quando o preço baixa; aqui só pra corrigir
-                    ou limpar. Maior que o preço de venda → kit sai "DE X POR Y". */}
-                {"preco_de" in veiculo && (
-                  <div className="mt-2 flex items-center gap-2" title="Preço antes da oferta. Com a campanha de ofertas ligada, a capa do kit sai 'DE este valor POR o preço de venda'. Deixe vazio para não mostrar oferta.">
-                    <span className="text-[10px] font-black text-gray-300 uppercase tracking-widest">De (oferta)</span>
-                    <span className="text-gray-300 font-mono font-bold text-sm">R$</span>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={veiculo.preco_de ? new Intl.NumberFormat("pt-BR").format(Math.round(Number(veiculo.preco_de))) : ""}
-                      onChange={(e) => {
-                        const raw = e.target.value.replace(/\D/g, "");
-                        precoDeEditado.current = true;
-                        setVeiculo({ ...veiculo, preco_de: raw === "" ? null : Number(raw) });
-                      }}
-                      placeholder="—"
-                      className="w-32 bg-transparent text-sm font-mono font-bold text-gray-500 border-b border-gray-100 focus:border-red-600 outline-none pb-0.5 transition-all"
-                    />
-                  </div>
-                )}
               </div>
 
               {/* Quilometragem */}
