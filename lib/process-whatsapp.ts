@@ -3821,7 +3821,14 @@ Responda apenas com o JSON, sem markdown.`;
     /(como\s+(est[áa]|ta|t[áa])|est[áa]\s+(bom|ruim|ok|inteiro)|[ée]\s+bom|t[áa]\s+bom|tem\s+(muito|mto|algum|alguma)|\bprecisa\b|\bfunciona\b|\bbate\b|\bbarulho\b|\bvazamento\b|\bconsumo\b|\bquantos?\b|\bqual\b)/i
       .test(mensagemLower);
 
+  // A IA ofereceu reenviar ("se não chegaram, me avisa que mando as fotos de novo").
+  const querFotoDeNovo =
+    /mando\s+(?:as\s+fotos\s+)?de\s+novo/i.test(ultimaMsgAgenteSozinha) &&
+    (/n[ãa]o\s+(?:chegou|chegaram|recebi|apareceu|apareceram|carregou|carregaram|abriu|abriram|veio|vieram)|de\s+novo|\bmanda|reenvi/i.test(mensagemLower) ||
+      /^n[ãa]o[\s!.]*$/i.test(mensagemLower));
+
   const clientePediuFoto =
+    querFotoDeNovo ||
     (temIntencaoFoto || mensagemSoFoto || gatilhosFoto.some((g) => mensagemLower.includes(g)) ||
       // Não ativar por confirmação vaga ("Ok/Sim") se há instrucao_pendente: o "Ok" pode
       // ser apenas um acuse de "entendi, vou aguardar" e não consentimento para mídia.
@@ -4150,7 +4157,7 @@ Responda apenas com o JSON, sem markdown.`;
       const fotosNaoEnviadas = todasFotosRaw.filter(f => !fotosJaEnviadas.has(f));
       const envioRecente = Date.now() - ultimoEnvioFotoMs < 2 * 3600_000;
       // "Não chegou" / "manda de novo" reenvia mesmo em cima.
-      const pediuFotoDeNovo = /\b(?:de novo|novamente|outra vez|reenvi\w+)\b|n[ãa]o\s+(?:chegou|chegaram|recebi|apareceu|apareceram|carregou|carregaram|abriu|abriram)/i.test(mensagemLower);
+      const pediuFotoDeNovo = querFotoDeNovo || /\b(?:de novo|novamente|outra vez|reenvi\w+)\b|n[ãa]o\s+(?:chegou|chegaram|recebi|apareceu|apareceram|carregou|carregaram|abriu|abriram)/i.test(mensagemLower);
       if (fotosNaoEnviadas.length === 0 && fotosJaEnviadas.size > 0 && envioRecente && !pediuFotoDeNovo) {
         fotosJaEnviadasAntes = true;
         console.log(`📷 [foto] ${v.marca} ${v.modelo}: pacote completo já enviado a esse lead — não repete.`);
