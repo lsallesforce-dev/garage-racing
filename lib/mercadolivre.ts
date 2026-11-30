@@ -358,8 +358,7 @@ export function descricaoML(v: {
 }
 
 // ─── Moto ──────────────────────────────────────────────────────────────────────
-// Moto em MLB1744 (carros) o ML bloqueia: a KTM 300 EXC da APROVE ficou "under_review /
-// forbidden" (04/11/2026). Moto vai em MLB1763 (Motos), com ficha própria.
+// Moto tem categoria e ficha próprias: MLB1763 (Motos), não MLB1744 (carros).
 
 export const ML_CATEGORIA_CARRO = "MLB1744";
 export const ML_CATEGORIA_MOTO  = "MLB1763";
@@ -406,6 +405,26 @@ function fichaMotoML(v: FichaMoto & { marca?: string | null; cor?: string | null
   return out;
 }
 
+/**
+ * Motivo pra NÃO publicar este veículo no ML (null = pode).
+ * Sem km o payload ia com "0 km" e o ML bloqueia o usado: "O ano não correspondia à
+ * quilometragem" — a KTM 300 EXC 2016 da APROVE caiu duas vezes (04 e 25/11/2026).
+ */
+export function motivoNaoPublicarML(v: {
+  preco_sugerido?: number | string | null;
+  quilometragem_estimada?: number | string | null;
+}): string | null {
+  // ML exige preço mínimo de R$ 3.000 para veículos.
+  const preco = Number(v.preco_sugerido ?? 0);
+  if (!(preco >= 3000)) {
+    return `Defina um preço de no mínimo R$ 3.000 no veículo antes de publicar no Mercado Livre (preço atual: R$ ${(preco || 0).toLocaleString("pt-BR")}).`;
+  }
+  if (!(Number(v.quilometragem_estimada ?? 0) > 0)) {
+    return "Preencha a quilometragem do veículo antes de publicar no Mercado Livre. Sem km o anúncio vai como 0 km e o Mercado Livre bloqueia.";
+  }
+  return null;
+}
+
 /** Monta o payload de item para publicação no ML (MLB1744 carros; MLB1763 motos). */
 export function buildMLPayload(v: {
   marca?: string | null;
@@ -439,7 +458,7 @@ export function buildMLPayload(v: {
     { id: "BRAND",        value_name: marca },
     { id: "MODEL",        value_name: v.modelo ?? "" },
     { id: "VEHICLE_YEAR", value_name: String(v.ano_modelo ?? v.ano ?? "") },
-    // KILOMETERS é obrigatório em moto também; sem km no cadastro vai 0 (moto de trilha não tem odômetro confiável)
+    // Obrigatório em moto também — motivoNaoPublicarML() barra antes quem está sem km
     { id: "KILOMETERS",   value_name: `${Number(v.quilometragem_estimada ?? 0)} km` },
     ...fichaMotoML(v),
   ] : [

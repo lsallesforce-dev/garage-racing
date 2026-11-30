@@ -4,7 +4,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireVehicleOwner, getEffectiveUserId } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { getMLToken, buildMLPayload, descricaoML, mlHeaders, ML_API, ML_MAX_FOTOS, marcaML, tituloML, ehMotoML } from "@/lib/mercadolivre";
+import { getMLToken, buildMLPayload, descricaoML, mlHeaders, ML_API, ML_MAX_FOTOS, marcaML, tituloML, ehMotoML, motivoNaoPublicarML } from "@/lib/mercadolivre";
 import { resolverCatalogoML, atributosCatalogo } from "@/lib/mercadolivre-catalogo";
 
 export async function POST(req: NextRequest) {
@@ -70,14 +70,8 @@ export async function POST(req: NextRequest) {
   }
 
   // ── Insert (novo anúncio) ────────────────────────────────────────────────────
-  // ML exige preço mínimo de R$ 3.000 para a categoria de veículos (MLB1744).
-  const preco = Number(v.preco_sugerido ?? 0);
-  if (preco < 3000) {
-    return NextResponse.json(
-      { error: `Defina um preço de no mínimo R$ 3.000 no veículo antes de publicar no Mercado Livre (preço atual: R$ ${preco.toLocaleString("pt-BR")}).` },
-      { status: 400 }
-    );
-  }
+  const motivo = motivoNaoPublicarML(v);
+  if (motivo) return NextResponse.json({ error: motivo }, { status: 400 });
 
   const built = buildMLPayload(v, {
     zipCode: cfg.nf_cep, city: cfg.cidade, state: cfg.estado,
