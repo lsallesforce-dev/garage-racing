@@ -755,8 +755,8 @@ ${p.instrucaoPendente ? `✅ INSTRUÇÃO DO GERENTE (use esta informação para 
 ${p.clientePediuFoto ? "❌ FOTO: Não há foto disponível para esse veículo. Responda ao cliente: 'Esse ainda não tem foto disponível, mas posso te passar mais detalhes.' E use precisa_instrucao com: 'Cliente pediu foto do veículo mas não há foto cadastrada no sistema.'" : ""}
 ${p.clientePediuVideo ? "❌ VÍDEO: Não há vídeo disponível para esse veículo. Responda ao cliente: 'Esse não tem vídeo disponível no momento.' E use precisa_instrucao com: 'Cliente pediu vídeo do veículo mas não há vídeo cadastrado no sistema.'" : ""}
 ${p.midiaSendada ? `⚠️ MÍDIA ENVIADA AUTOMATICAMENTE: ${p.midiaSendada} foram enviadas neste turno. O sistema JÁ enviou uma legenda na última foto convidando o cliente a pedir partes específicas. Por isso, sua resposta DEVE ser:
-- SE não precisa dizer mais nada → resposta vazia "" (preferível)
-- SE QUISER complementar → no MÁXIMO 4-6 palavras, sem perguntas ("Confere aí!" ou "Show, né?")
+- SE não precisa dizer mais nada → "Confere aí!" (NUNCA deixe "resposta" vazia)
+- SE QUISER complementar → no MÁXIMO 4-6 palavras, sem perguntas ("Show, né?")
 PROIBIDO TERMINANTE:
 - "Aqui estão as fotos" (duplicaria a legenda)
 - "Quer ver mais fotos?" / "Quer ver por dentro?" / "Quer ver outras partes?" (a legenda já pergunta isso)
@@ -4589,9 +4589,14 @@ Responda apenas com o JSON, sem markdown.`;
           silenciarConfirmacao = true;
         }
 
+        // Mídia acabou de sair e o modelo não quis complementar: não é falha, é
+        // turno resolvido. Sem isso o cliente recebia as fotos e, em seguida,
+        // "pode repetir sua última mensagem?" (5 casos em 29/11, 3 tenants).
+        const fallbackVazio = fotoEnviada || videoEnviado
+          ? "Confere aí!"
+          : "Desculpa, pode repetir sua última mensagem? Quero te ajudar certinho.";
         aiResponse =
-          parsed.resposta ||
-          (silenciarConfirmacao ? "" : "Desculpa, pode repetir sua última mensagem? Quero te ajudar certinho.");
+          String(parsed?.resposta ?? "").trim() || (silenciarConfirmacao ? "" : fallbackVazio);
 
         // Strip emojis: o prompt proíbe mas o Gemini ignorava em ~22% das msgs.
         // Safety net pós-Gemini remove qualquer Extended_Pictographic (😊, 😉, 🚀, etc).
