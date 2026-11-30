@@ -902,8 +902,11 @@ function formatVehicleCard(v: Vehicle, selo: string): string {
     (v as any).parcelas && `Parcelas: ${(v as any).parcelas}`,
     (v as any).tipo_banco && `Banco: ${(v as any).tipo_banco}`,
     (v as any).estado_pneus && `Pneus: ${(v as any).estado_pneus}`,
-    (v as any).segundo_dono !== undefined &&
-      `Segundo dono: ${(v as any).segundo_dono ? "Sim" : "Não"}`,
+    // Vazio NÃO é "Não": saía "Segundo dono: Não" sem ninguém ter informado
+    // (115 de 157 carros com o campo vazio em 30/11). Com qtd_proprietarios, o Histórico já diz.
+    (v as any).segundo_dono === true ? `Segundo dono: Sim`
+      : (v as any).segundo_dono === false ? `Segundo dono: Não`
+      : (v as any).qtd_proprietarios == null && `Número de donos: NÃO INFORMADO (não afirme único dono nem quantos donos teve; se perguntarem, precisa_instrucao)`,
     // Campo vazio não é laudo: sem esta linha o modelo respondia "em ordem" (Carmatti 29-30/11).
     (v as any).vistoria_cautelar
       ? `Vistoria cautelar: realizada`
