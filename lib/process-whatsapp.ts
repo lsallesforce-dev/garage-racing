@@ -5,11 +5,9 @@
 
 import { precosOferta, seloOferta } from "@/lib/oferta";
 import { travaCredito } from "@/lib/trava-credito";
-import { travaPresenca } from "@/lib/trava-presenca";
-import { travaVistoriaIpva, travaCarroTrocado, carroApresentado, travaCidade } from "@/lib/trava-afirmacoes";
-import { situacaoLoja, travaConviteHoje, faixaDoDia, lerHorario } from "@/lib/horario-loja";
+import { aplicarTravas } from "@/lib/travas-resposta";
+import { situacaoLoja, faixaDoDia, lerHorario } from "@/lib/horario-loja";
 import { diaConfirmado } from "@/lib/visita-confirmada";
-import { midiaAfirmadaNoPassado } from "@/lib/midia-citada";
 import { propostaDoCliente } from "@/lib/proposta-cliente";
 import { randomUUID } from "crypto";
 import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, parseGeminiJsonOuTexto, GEMINI_MODEL, GEMINI_FALLBACK_MODEL } from "@/lib/gemini";
@@ -356,6 +354,7 @@ interface BuildPromptParams {
   context: string;
   instrucaoPendente?: string | null;
   clientePediuFoto?: boolean;
+  fotosJaEnviadas?: boolean;
   clientePediuVideo?: boolean;
   midiaSendada?: string | null;
   // Layer 2 & 4
@@ -632,7 +631,7 @@ ${roteiroEstadoCarro}
 6. VALOR DA TROCA: Nunca estime o valor do carro do cliente. Oriente que só é possível após avaliação do nosso avaliador presencial.
 7. FINANCIAMENTO: o sistema cuida desse assunto sozinho — ele pede ao cliente o valor de entrada, o CPF e a data de nascimento e manda pro gerente fazer a simulação. Se o assunto aparecer na sua resposta, diga APENAS que pra simulação você precisa desses três dados (entrada, CPF e data de nascimento). ⛔ PROIBIDO falar de: parcelar entrada, entrada no cartão, aprovação, análise de crédito, "nome sujo"/score, bancos, taxas, prazos, valor de parcela, "vir até a loja pra fazer a análise", "fazemos tudo na hora". Você NÃO sabe se o crédito vai passar — prometer isso gera cliente frustrado quando o banco recusa. Também NÃO invente etapa do processo (CNH, documentos, "etapa de cadastro", prazo de resposta): se o cliente falar disso, diga que o gerente orienta. Caso real: cliente disse "eu não tenho CNH" e a resposta foi "a CNH vemos na etapa de cadastro" — essa etapa não existe.
    Cliente com restrição no CPF/nome sujo, ou querendo comprar no CNPJ: ⛔ NUNCA diga "dá sim", "fica tranquilo", "a gente dá um jeito", nem invente como é a análise ou os documentos. Diga que isso só o banco/gerente confirma e use precisa_instrucao. NÃO chame pra visita prometendo que vai dar certo: ele pode vir à toa.
-7b. ENTREGA, LOGÍSTICA E STATUS DE PREPARO — PROIBIDO INVENTAR: Você NÃO sabe se a loja faz entrega, se o carro "está pronto", quando a documentação/preparação fica pronta, nem horários combinados de retirada — a menos que isso esteja EXPLÍCITO nas instruções da loja ou na conversa. NUNCA afirme "não fazemos entrega", "o carro está pronto", "pode buscar a partir das Xh" por conta própria. Nesses assuntos responda neutro — ex: "Vou confirmar esse detalhe com o pessoal aqui e já te retorno!" — e use precisa_instrucao descrevendo o que o cliente pediu (ex: "Cliente perguntou se entregamos em [cidade]"). Errar isso faz a loja contradizer o cliente minutos depois.
+7b. ENTREGA, LOGÍSTICA E STATUS DE PREPARO — PROIBIDO INVENTAR: Você NÃO sabe se a loja faz entrega, se o carro "está pronto", quando a documentação/preparação fica pronta, nem horários combinados de retirada — a menos que isso esteja EXPLÍCITO nas instruções da loja ou na conversa. NUNCA afirme "não fazemos entrega", "o carro está pronto", "pode buscar a partir das Xh" por conta própria. Nesses assuntos responda neutro — ex: "Vou confirmar esse detalhe com o pessoal aqui." — e use precisa_instrucao descrevendo o que o cliente pediu (ex: "Cliente perguntou se entregamos em [cidade]"). Errar isso faz a loja contradizer o cliente minutos depois.
 7c. PERGUNTAS VAGAS DO CLIENTE — RESPONDA, NÃO PULE:
    - "Como está o veículo?", "tá bom?", "estado dele?": diga o que a ficha tem de concreto (ano, km, câmbio, itens) e, se NÃO houver relato de vistoria do estado, diga com honestidade que vai confirmar o estado com o pessoal do pátio e ofereça vídeo/fotos (se a ficha tiver). Use precisa_instrucao com "Cliente perguntou o estado do [carro]". Nunca invente estado ("tá impecável", "sem detalhes").
    - "Condições?", "quais as condições?": é FORMA DE PAGAMENTO. Responda: à vista, financiamento (pra simular você precisa de entrada, CPF e data de nascimento) e aceita troca (com pré-avaliação por fotos). Pergunte qual ele prefere.
@@ -784,6 +783,7 @@ ${p.context}
 ${blocoInstrucao(p.instrucaoPendente)}
 
 ${p.clientePediuFoto ? "❌ FOTO: Não há foto disponível para esse veículo. Responda ao cliente: 'Esse ainda não tem foto disponível, mas posso te passar mais detalhes.' E use precisa_instrucao com: 'Cliente pediu foto do veículo mas não há foto cadastrada no sistema.'" : ""}
+${p.fotosJaEnviadas ? "📷 FOTOS JÁ ENVIADAS: as fotos desse carro já estão nesta conversa, mais acima. ⛔ NÃO diga que não tem foto nem que vai confirmar com o pátio. Diga que já mandou aqui em cima e que, se não chegou, é só avisar que você manda de novo. NÃO use precisa_instrucao por isso." : ""}
 ${p.clientePediuVideo ? "❌ VÍDEO: Não há vídeo disponível para esse veículo. Responda ao cliente: 'Esse não tem vídeo disponível no momento.' E use precisa_instrucao com: 'Cliente pediu vídeo do veículo mas não há vídeo cadastrado no sistema.'" : ""}
 ${p.midiaSendada ? `⚠️ MÍDIA ENVIADA AUTOMATICAMENTE: ${p.midiaSendada} foram enviadas neste turno. O sistema JÁ enviou uma legenda na última foto convidando o cliente a pedir partes específicas. Por isso, sua resposta DEVE ser:
 - SE não precisa dizer mais nada → "Confere aí!" (NUNCA deixe "resposta" vazia)
@@ -797,7 +797,7 @@ PROIBIDO TERMINANTE:
 - "Deixa eu checar/confirmar as fotos com a equipe" (as fotos JÁ saíram — não há nada pra checar)
 EXCEÇÃO: se o carro das fotos (veja o ano acima) NÃO é o que o cliente pediu na conversa, diga isso em uma frase curta ("Essas são da Master 2017; as da 2022 eu peço pro pessoal do pátio") e use precisa_instrucao.
 ` : ""}
-${!p.midiaSendada ? `⛔ VOCÊ NÃO TEM MÍDIA ANEXADA NESTA RESPOSTA. Quem envia foto e vídeo é o sistema, não você — e neste turno ele não enviou nada. Portanto NUNCA escreva "estou te enviando", "vou mandar", "já te mando", "segue aí", "aqui estão". Se o cliente pediu material, diga que vai confirmar com o pátio e use precisa_instrucao.` : ""}
+${!p.midiaSendada && !p.fotosJaEnviadas ? `⛔ VOCÊ NÃO TEM MÍDIA ANEXADA NESTA RESPOSTA. Quem envia foto e vídeo é o sistema, não você — e neste turno ele não enviou nada. Portanto NUNCA escreva "estou te enviando", "vou mandar", "já te mando", "segue aí", "aqui estão". Se o cliente pediu material, diga que vai confirmar com o pátio e use precisa_instrucao.` : ""}
 ${(!p.midiaSendada && (p.clientePediuFoto || p.clientePediuVideo)) ? `⛔ ATENÇÃO CRÍTICA: O cliente pediu mídia mas o sistema NÃO ENVIOU NADA neste turno. NÃO escreva "Aqui estão", "Te mandei", "Acabei de enviar", "Já te mando", "Vou enviar", "Tá indo" — seria mentira. Em vez disso, peça desculpa e diga que vai verificar com a equipe. Ex: "Deixa eu confirmar essas fotos com o pessoal do pátio." E use precisa_instrucao para alertar o gerente.` : ""}
 
 [AÇÃO REQUERIDA]
@@ -3832,6 +3832,8 @@ Responda apenas com o JSON, sem markdown.`;
     !exclusoesFoto.some((e) => mensagemLower.includes(e));
 
   let fotoEnviada = false;
+  // Pediu foto, mas o pacote desse carro já foi há pouco: NÃO é "sem foto" (APROVE 70fcc691, 30/11).
+  let fotosJaEnviadasAntes = false;
   // Fotos + vídeo completos (item abaixo) já são o padrão pra todo tenant desde
   // que o pedido do Marcos Repasse foi generalizado. `envio_material_completo`
   // agora só controla o extra específico dele: mandar a FICHA do carro em
@@ -4147,7 +4149,10 @@ Responda apenas com o JSON, sem markdown.`;
       // toa (Bonitão 20/11, Sentra: pacote enviado às 20:57, pedido de novo às 08:26).
       const fotosNaoEnviadas = todasFotosRaw.filter(f => !fotosJaEnviadas.has(f));
       const envioRecente = Date.now() - ultimoEnvioFotoMs < 2 * 3600_000;
-      if (fotosNaoEnviadas.length === 0 && fotosJaEnviadas.size > 0 && envioRecente) {
+      // "Não chegou" / "manda de novo" reenvia mesmo em cima.
+      const pediuFotoDeNovo = /\b(?:de novo|novamente|outra vez|reenvi\w+)\b|n[ãa]o\s+(?:chegou|chegaram|recebi|apareceu|apareceram|carregou|carregaram|abriu|abriram)/i.test(mensagemLower);
+      if (fotosNaoEnviadas.length === 0 && fotosJaEnviadas.size > 0 && envioRecente && !pediuFotoDeNovo) {
+        fotosJaEnviadasAntes = true;
         console.log(`📷 [foto] ${v.marca} ${v.modelo}: pacote completo já enviado a esse lead — não repete.`);
         continue;
       }
@@ -4509,7 +4514,8 @@ Responda apenas com o JSON, sem markdown.`;
       nomeCliente,
       context,
       instrucaoPendente: (lead as any)?.instrucao_pendente,
-      clientePediuFoto: clientePediuFoto && !fotoEnviada,
+      clientePediuFoto: clientePediuFoto && !fotoEnviada && !fotosJaEnviadasAntes,
+      fotosJaEnviadas: clientePediuFoto && !fotoEnviada && fotosJaEnviadasAntes,
       clientePediuVideo: clientePediuVideo && !videoEnviado,
       midiaSendada: midiaSendadaLabel,
       tomVenda: garageConfig?.tom_venda,
@@ -4690,12 +4696,12 @@ Responda apenas com o JSON, sem markdown.`;
             const jaTem = typeof parsed.precisa_instrucao === "string" && parsed.precisa_instrucao.trim() && parsed.precisa_instrucao.toLowerCase() !== "null";
             parsed.precisa_instrucao = jaTem ? `${parsed.precisa_instrucao} · ${nova}` : nova;
           };
-          const falas = historico.map((h: any) => ({ role: h?.role, texto: semBlocosDeContexto(String(h?.parts?.[0]?.text ?? "")) }));
+          const falas = historico.map((h: any) => ({ role: h?.role, texto: semBlocosDeContexto(String(h?.parts?.[0]?.text ?? "")), bruto: String(h?.parts?.[0]?.text ?? "") }));
           const [estoqueTrava, humanas] = await Promise.all([
             /\d/.test(aiResponse)
               ? supabaseAdmin.from("veiculos")
-                  .select("id, marca, modelo, ano, ano_modelo, preco_sugerido, preco_de, quilometragem_estimada, cambio")
-                  .eq("user_id", tenantUserId).eq("status_venda", "DISPONIVEL").then((r) => r.data ?? [])
+                  .select("id, marca, modelo, ano, ano_modelo, preco_sugerido, preco_de, quilometragem_estimada, cambio, status_venda")
+                  .eq("user_id", tenantUserId).neq("status_venda", "VENDIDO").then((r) => r.data ?? [])
               : Promise.resolve([] as any[]),
             lead
               ? supabaseAdmin.from("mensagens").select("content").eq("lead_id", lead.id).eq("enviado_por_humano", true)
@@ -4703,84 +4709,38 @@ Responda apenas com o JSON, sem markdown.`;
               : Promise.resolve([] as string[]),
           ]);
 
-          // 1. Carro trocado: preço/ano/km têm que ser do modelo citado.
-          const trocado = travaCarroTrocado({
-            resposta: aiResponse, estoque: estoqueTrava,
-            falasExternas: [userMessage, ...historico.filter((h: any) => h?.role === "user").map((h: any) => String(h?.parts?.[0]?.text ?? "")), ...humanas],
-            focoId: typeof parsed.veiculo_id_foco === "string" ? parsed.veiculo_id_foco : null,
-          });
-          if (trocado) {
-            console.warn(`🛑 [Carro trocado] ${phone} — ${trocado.motivo}`);
-            aiResponse = trocado.resposta;
-          }
-          // 2. Foco = o carro que a resposta apresenta (modelo + preço de um carro só).
-          const apresentado = carroApresentado(aiResponse, estoqueTrava);
-          if (apresentado && apresentado !== parsed.veiculo_id_foco) {
-            console.warn(`🎯 [Foco] ${phone} — modelo disse ${parsed.veiculo_id_foco}, resposta apresenta ${apresentado}`);
-            parsed.veiculo_id_foco = apresentado;
-          }
-
-          // 3. Vistoria/cautelar e IPVA só com dado da loja.
-          const focoTrava: any = topVeiculos.find((v) => v.id === parsed.veiculo_id_foco) ??
-            (veiculoPrincipal?.id === parsed.veiculo_id_foco || !parsed.veiculo_id_foco ? veiculoPrincipal : null);
-          const semBase = travaVistoriaIpva({
+          const travado = await aplicarTravas({
             resposta: aiResponse,
-            fatos: {
-              vistoria_cautelar: focoTrava?.vistoria_cautelar, observacoes_vistoria: focoTrava?.observacoes_vistoria,
-              textosDaLoja: [
-                focoTrava?.transcricao_vendedor, focoTrava?.historico_manutencao, focoTrava?.procedencia, (focoTrava?.opcionais ?? []).join(". "),
-                garageConfig?.instrucoes_adicionais, garageConfig?.oferta_especial,
-                /^Gerente:/i.test(String((lead as any)?.instrucao_pendente ?? "")) ? (lead as any).instrucao_pendente : null,
-                ...falas.filter((f) => /^\[Nota interna/.test(f.texto)).map((f) => f.texto),
-                ...humanas,
-              ].filter((t): t is string => typeof t === "string" && !!t.trim()),
+            focoId: typeof parsed.veiculo_id_foco === "string" && parsed.veiculo_id_foco !== "null" ? parsed.veiculo_id_foco : null,
+            clienteAgora: mensagemClientePura, userMessageBruta: userMessage, falas, estoque: estoqueTrava, humanas,
+            textosDaLoja: [garageConfig?.instrucoes_adicionais, garageConfig?.oferta_especial],
+            instrucaoPendente: (lead as any)?.instrucao_pendente,
+            principal: veiculoPrincipal,
+            carregado: (id) => topVeiculos.find((v) => v.id === id) ?? (veiculoPrincipal?.id === id ? veiculoPrincipal : null),
+            buscarVeiculo: async (id) => {
+              if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
+              const { data } = await supabaseAdmin.from("veiculos")
+                .select("id, vistoria_cautelar, observacoes_vistoria, transcricao_vendedor, historico_manutencao, historico_sinistros, restricoes_veiculo, passou_leilao, procedencia, segundo_dono, qtd_proprietarios, estado_pneus, opcionais")
+                .eq("id", id).eq("user_id", tenantUserId).maybeSingle();
+              return data;
             },
-            clienteAgora: mensagemClientePura,
-            assunto: [...falas.slice(-4).map((f) => f.texto), mensagemClientePura],
+            situacao: situacaoDaLoja,
+            cidadeForte: cidadeDita?.forte ? cidadeDita.nome : null,
+            midiaNoTurno: { foto: fotoEnviada, video: videoEnviado },
+            fotosJaEnviadas: clientePediuFoto && !fotoEnviada && !videoEnviado && fotosJaEnviadasAntes,
+            midiaJaEnviada: async () => {
+              if (!lead) return { foto: false, video: false };
+              const { data } = await supabaseAdmin.from("mensagens").select("media_tipo")
+                .eq("lead_id", lead.id).eq("remetente", "agente").in("media_tipo", ["foto", "video"]).limit(200);
+              const tem = (t: string) => (data ?? []).some((m: any) => m.media_tipo === t);
+              return { foto: tem("foto"), video: tem("video") };
+            },
           });
-          if (semBase) {
-            console.warn(`🛑 [Sem base: ${semBase.motivo}] ${phone} — "${aiResponse.slice(0, 120)}"`);
-            aiResponse = semBase.resposta;
-            if (semBase.instrucao) juntaInstrucao(semBase.instrucao);
-          }
-
-          // 3b. IA não sai, não recebe, não está na porta (lib/trava-presenca).
-          const presenca = travaPresenca({
-            resposta: aiResponse, clienteAgora: mensagemClientePura,
-            clienteAntes: falas.filter((f) => f.role === "user").map((f) => f.texto),
-          });
-          if (presenca) {
-            console.warn(`🛑 [Presença] ${phone} — "${aiResponse.slice(0, 120)}"`);
-            aiResponse = presenca.resposta;
-            if (presenca.instrucao) juntaInstrucao(presenca.instrucao);
-          }
-
-          // 4. Convite pra hoje com a loja fechada.
-          const convite = travaConviteHoje(aiResponse, situacaoDaLoja);
-          if (convite) {
-            console.warn(`🛑 [Loja fechada] ${phone} — "${aiResponse.slice(0, 120)}"`);
-            aiResponse = convite;
-          }
-
-          // 5. Agente não é da cidade do cliente; cidade não é nome.
-          const semCidade = travaCidade(aiResponse, cidadeDita?.forte ? cidadeDita.nome : null);
-          if (semCidade) {
-            console.warn(`🏙️ [Cidade] ${phone} — "${aiResponse.slice(0, 120)}"`);
-            aiResponse = semCidade;
-          }
-
-          // 6. "o vídeo que te mandei" sem envio registrado.
-          const passado = midiaAfirmadaNoPassado(aiResponse);
-          if (lead && ((passado.video && !videoEnviado) || (passado.foto && !fotoEnviada))) {
-            const { data: enviadas } = await supabaseAdmin.from("mensagens").select("media_tipo")
-              .eq("lead_id", lead.id).eq("remetente", "agente").in("media_tipo", ["foto", "video"]).limit(200);
-            const tem = (t: string) => (enviadas ?? []).some((m: any) => m.media_tipo === t);
-            const faltou = passado.video && !videoEnviado && !tem("video") ? "o vídeo" : passado.foto && !fotoEnviada && !tem("foto") ? "as fotos" : null;
-            if (faltou) {
-              console.warn(`🛑 [Mídia não enviada] ${phone} — "${aiResponse.slice(0, 120)}"`);
-              aiResponse = `Quer que eu te mande ${faltou}?`;
-            }
-          }
+          // Log por id do lead: telefone de cliente não vai pra log.
+          for (const l of travado.log) console.warn(`🛑 [Trava] lead ${lead?.id ?? "?"} — ${l}`);
+          aiResponse = travado.resposta;
+          if (travado.focoId) parsed.veiculo_id_foco = travado.focoId;
+          for (const instr of travado.instrucoes) juntaInstrucao(instr);
         } catch (e) {
           console.warn("⚠️ [travas] falharam (resposta original mantida):", String(e).slice(0, 160));
         }

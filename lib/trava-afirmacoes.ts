@@ -4,14 +4,14 @@
 //  · "IPVA pago" quando só existe o VALOR do IPVA
 //  · "Voyage automático 2018 por R$ 69.900" — dados do HB20S 2018 no nome do Voyage
 
-const semAcento = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+export const semAcento = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 
 /** Quebra em frases sem partir "R$ 69.900" nem "1.6". */
 export function frases(texto: string): string[] {
   return partes(texto).map((p) => p.f);
 }
 /** Frase + o separador que vem depois dela (quebra de linha = bolha, tem que sobreviver). */
-function partes(texto: string): { f: string; sep: string }[] {
+export function partes(texto: string): { f: string; sep: string }[] {
   const out: { f: string; sep: string }[] = [];
   for (const x of texto.trim().split(/((?<=[!?])\s+|\s*\n\s*|(?<=\.)\s+(?=[A-ZÀ-Ú]))/)) {
     if (x.trim()) out.push({ f: x.trim(), sep: " " });
@@ -19,7 +19,7 @@ function partes(texto: string): { f: string; sep: string }[] {
   }
   return out;
 }
-const junta = (ps: { f: string; sep: string }[]) => ps.map((p, i) => p.f + (i < ps.length - 1 ? p.sep : "")).join("");
+export const junta = (ps: { f: string; sep: string }[]) => ps.map((p, i) => p.f + (i < ps.length - 1 ? p.sep : "")).join("");
 
 // ─── 1 e 2. Vistoria/cautelar e IPVA ────────────────────────────────────────
 export interface FatosCarro {
@@ -37,7 +37,7 @@ const RE_INCERTO = /\b(?:vou|vamos|deixa eu|checar|checo|confirm(?:ar|o|ando)|ve
 /** Fala da loja que ainda não é resposta ("vou ver a cautelar", "não tem laudo"). */
 const RE_LOJA_INCERTA = /\b(?:vou|vamos|checar|confirmar|verificar|perguntar|ver se|se (?:ja )?(?:tem|foi|esta)|nao (?:tem|temos|sei|foi|consta|ta|esta)|sem (?:vistoria|laudo|cautelar)|falta)\b/;
 
-const RE_IPVA_QUITADO = /\bipva\b[^.!?]{0,25}\b(?:pag[oa]|quitad[oa]|em dia|ok|inclus[oa]|isent[oa]|certinho)\b|\b(?:pag[oa]|quitad[oa])\b[^.!?]{0,12}\bipva\b/;
+const RE_IPVA_QUITADO = /\bipva\b[^.!?]{0,25}\b(?:pag[oa]|quitad[oa]|em dia|em ordem|ok|inclus[oa]|isent[oa]|certinho|regular\w*|zerad[oa]|liquidad[oa]|acertad[oa]|resolvid[oa]|sem (?:debitos?|pendencias?)|atualizad[oa]|feito|vence|venceu)\b|\b(?:pag[oa]|quitad[oa])\b[^.!?]{0,12}\bipva\b/;
 
 export interface ResultadoTrava { resposta: string; instrucao: string | null; motivo: string }
 
@@ -86,11 +86,13 @@ export function travaVistoriaIpva(p: {
         continue;
       }
     }
-    if (!pergunta && RE_IPVA_QUITADO.test(n) && !RE_INCERTO.test(n) && !temIpva) {
+    // IPVA por sentido, não por lista de palavras: fora o VALOR, qualquer afirmação
+    // ("em ordem", "regular", "quitado"...) precisa de base (APROVE 30/11: "IPVA em ordem").
+    if (!pergunta && /\bipva\b/.test(n) && !RE_INCERTO.test(n) && !temIpva && !(/r\$\s*\d/.test(n) && !RE_IPVA_QUITADO.test(n))) {
       bloqueouIpva = true;
       // "...câmbio automático e IPVA pago." → tira só o item da lista.
       const sem = f
-        .replace(/(?:\s*,\s*(?:e\s+)?|\s+e\s+)(?:com\s+)?(?:o\s+)?IPVA(?:\s+\d{4})?\s+(?:j[áa]\s+|est[áa]\s+|t[áa]\s+)*(?:pago|quitado|em dia|ok|incluso|isento)\b/i, "")
+        .replace(/(?:\s*,\s*(?:e\s+)?|\s+e\s+)(?:com\s+)?(?:o\s+)?IPVA\b[^,.!?]*/i, "")
         .trim();
       if (sem !== f && !/ipva/i.test(sem) && sem.length >= 15) ficam.push({ f: sem.replace(/,([^,]*)$/, sem.includes(" e ") ? ",$1" : " e$1"), sep: pt.sep });
       continue;
@@ -128,17 +130,19 @@ export function travaVistoriaIpva(p: {
 // ─── 3. Modelo/ano/preço/km têm que ser do MESMO carro ──────────────────────
 export interface CarroEstoque {
   id: string; marca: string | null; modelo: string | null; ano?: number | null; ano_modelo?: number | null;
-  preco_sugerido?: number | null; preco_de?: number | null; quilometragem_estimada?: number | null; cambio?: string | null;
+  preco_sugerido?: number | null; preco_de?: number | null; quilometragem_estimada?: number | null; cambio?: string | null; status_venda?: string | null;
 }
 
+/** Há carro cadastrado com o ano no lugar do modelo. ("2008" da Peugeot fica de fora: ambíguo.) */
+const EH_ANO = /^(?:19|20)\d{2}$/;
 const GENERICAS = new Set(["novo", "nova", "pick", "pick-up", "cabine", "grand", "super", "city", "new", "the", "moto", "flex", "aut", "land", "range"]);
 /** "HB20S C.Style..." → "hb20s"; "T-Cross" → "tcross"; "208" e "C3" valem (têm dígito ou 2+ letras). */
 export function nomeModelo(modelo: string | null | undefined): string {
-  const t = semAcento(modelo ?? "").split(/[\s/]+/).find((w) => w.length >= 2 && !GENERICAS.has(w)) ?? "";
+  const t = semAcento(modelo ?? "").split(/[\s/]+/).find((w) => w.length >= 2 && !GENERICAS.has(w) && !EH_ANO.test(w)) ?? "";
   return t.replace(/[^a-z0-9]/g, "");
 }
 const exibe = (modelo: string | null | undefined) =>
-  (modelo ?? "").split(/[\s/]+/).find((w) => w.length >= 2 && !GENERICAS.has(semAcento(w))) ?? "carro";
+  (modelo ?? "").split(/[\s/]+/).find((w) => w.length >= 2 && !GENERICAS.has(semAcento(w)) && !EH_ANO.test(w)) ?? "carro";
 
 const milhar = (s: string) => Number(s.replace(/\./g, "").replace(",", "."));
 function dados(f: string) {
@@ -180,37 +184,88 @@ export function travaCarroTrocado(p: {
   let trocou = false;
   const ps = partes(p.resposta);
   const saida = ps.map(({ f }) => {
+    // Uma frase pode apresentar vários carros ("um Gol 2013 por R$ 36.900 e um Gol
+    // Joy 2018 por R$ 48.900" — Bonitão 5a4cf6f9): cada oferta é checada sozinha.
+    // Oferta sem nome herda o modelo da anterior: "temos a Master 2021 por X, a Furgão 2022 por Y".
+    let herdado: string | null = null;
+    return ofertas(f, porModelo).map((o) => {
+      const m = modelosNoTexto(o, porModelo);
+      if (m.length === 1) herdado = m[0]; else if (m.length > 1) herdado = null;
+      return checaOferta(o, herdado);
+    }).join("");
+  });
+  // "Temos duas opções de Gol: ..." deixa de valer quando uma delas era outro carro.
+  return trocou ? { resposta: junta(saida.map((f, k) => ({ f: f.replace(/\b(?:Temos|Tenho)\s+(?:\d|duas|tr[êe]s|quatro|algumas)\s+op[çc][õo]es\s+d[eo]\s+[\wÀ-ú-]+:\s*/i, "Temos "), sep: ps[k].sep }))), carroId, motivo } : null;
+
+  function checaOferta(f: string, modelo: string | null): string {
     const d = dados(f);
-    // Precisa de 2+ dados numéricos: um número sozinho não identifica carro.
-    if ((d.precos.length ? 1 : 0) + (d.anos.length ? 1 : 0) + (d.kms.length + d.kmsMil.length ? 1 : 0) < 2) return f;
-    // Sem preço pode ser o carro DO CLIENTE ("uma Toro 2023 com 35 mil km é um excelente carro").
-    if (!d.precos.length || d.precos.some((x) => ditoFora.has(x)) || d.precos.length > 1 && !/\bde R\$/.test(f)) return f;
-    const palavras = new Set(semAcento(f).replace(/t-cross/g, "tcross").split(/[^a-z0-9-]+/).map((w) => w.replace(/-/g, "")));
-    const citados = [...porModelo.keys()].filter((m) => palavras.has(m));
-    if (citados.length !== 1) return f;
-    const doModelo = porModelo.get(citados[0])!;
+    const n = semAcento(f);
+    // Só oferta: preço do carro. Entrada, troca, parcela, FIPE e desconto são outro assunto.
+    if (!d.precos.length || /\b(?:entrada|parcel\w*|fipe|financi\w*|desconto|diferenca|volta|proposta|\d+x|seu|sua)\b/.test(n)) return f;
+    if (d.precos.some((x) => x < 8000 || ditoFora.has(x))) return f;
+    if (d.precos.length > 1 && !/\bde\s+r\$/.test(n)) return f;
+    if (!modelo) return f;
+    const citados = [modelo];
+    const doModelo = porModelo.get(modelo)!;
     const ok = (v: CarroEstoque) => batePreco(v, d) && bateAno(v, d) && bateKm(v, d);
     if (doModelo.some(ok)) return f;
-    // Dono dos dados: bate em tudo que foi dito, com preço ou km exato.
-    const auto = /autom/i.test(f);
-    const donos = p.estoque.filter((v) => nomeModelo(v.modelo) !== citados[0] && ok(v) && (!auto || !v.cambio || /autom|cvt/i.test(v.cambio)));
-    // Mesmo modelo com dados de dois carros: preço de um, ano/km do outro.
-    const mistura = doModelo.length > 1 && doModelo.some((v) => d.precos.length && batePreco(v, d)) && doModelo.some((v) => !batePreco(v, d) && (d.anos.length ? bateAno(v, d) : bateKm(v, d)));
+    const vende = (v: CarroEstoque) => !v.status_venda || v.status_venda === "DISPONIVEL";
+    const auto = /autom/.test(n);
+    const doisDados = (d.anos.length ? 1 : 0) + (d.kms.length + d.kmsMil.length ? 1 : 0) >= 1;
+    const donos = !doisDados ? [] : p.estoque.filter((v) => vende(v) && nomeModelo(v.modelo) !== citados[0] && ok(v) && (!auto || !v.cambio || /autom|cvt/i.test(v.cambio)));
     const doFoco = donos.find((v) => v.id === p.focoId);
-    const certos = doFoco ? [doFoco] : donos.length ? donos.slice(0, 2)
-      : mistura ? doModelo.filter((v) => v.id === p.focoId || batePreco(v, d)).slice(0, 2) : [];
+    const disp = doModelo.filter(vende);
+    const porPreco = disp.filter((v) => batePreco(v, d));
+    const porAno = d.anos.length ? disp.filter((v) => bateAno(v, d)) : [];
+    // Ordem: dono dos dados → mesmo modelo pelo preço (ano/km trocados) → pelo ano
+    // (preço errado) → os carros desse modelo que existem (dado inventado).
+    const certos = doFoco ? [doFoco] : (donos.length ? donos : porPreco.length ? porPreco : porAno.length ? porAno : disp).slice(0, 2);
     if (!certos.length) return f;
     trocou = true;
-    if (certos.length === 1) carroId = certos[0].id;
+    if (certos.length === 1 && ofertas(p.resposta, porModelo).filter((x) => dados(x).precos.length).length === 1) carroId = certos[0].id;
     motivo = `"${f.slice(0, 90)}" → ${certos.map((v) => v.modelo).join(" / ")}`;
     const ficha = (v: CarroEstoque) => {
       const ano = v.ano_modelo || v.ano;
       return `${exibe(v.modelo)}${auto && /autom|cvt/i.test(v.cambio ?? "") ? " automático" : ""}${ano ? ` ${ano}` : ""} por R$ ${Number(v.preco_sugerido).toLocaleString("pt-BR")}` +
         (v.quilometragem_estimada ? `, com ${Number(v.quilometragem_estimada).toLocaleString("pt-BR")} km` : "");
     };
-    return `Temos ${certos.map(ficha).join(", e ")}.${/\?\s*$/.test(f) ? " Quer ver as fotos?" : ""}`;
-  });
-  return trocou ? { resposta: junta(saida.map((f, k) => ({ f, sep: ps[k].sep }))), carroId, motivo } : null;
+    const texto = [...new Set(certos.map(ficha))].join(", e ");
+    // Oferta no meio da frase mantém o conector; frase inteira vira "Temos X".
+    const con = f.match(/^\s*(?:(?:,\s*)?e\s+|,\s*|ou\s+)?(?:tamb[ée]m\s+)?(?:tem(?:os)?\s+)?(?:o|a|um|uma)?\s*/i)?.[0] ?? "";
+    const meio = con.trim() !== "" && /^\s*(?:,|e\b|ou\b)/i.test(con);
+    const fecha = f.match(/[.!?]\s*$/)?.[0].trim() ?? "";
+    if (meio) return `${/^\s*,/.test(con) ? ", " : " e "}${texto}${fecha ? "." : ""}`;
+    return `Temos ${texto}${fecha ? "." : ""}${fecha === "?" ? " Quer ver as fotos?" : ""}`;
+  }
+}
+
+type PorModelo = Map<string, CarroEstoque[]>;
+const palavrasDe = (f: string) => semAcento(f).split(/[^a-z0-9-]+/).map((w) => w.replace(/-/g, ""));
+function modelosNoTexto(f: string, por: PorModelo): string[] {
+  const ws = new Set(palavrasDe(f));
+  return [...por.keys()].filter((m) => ws.has(m));
+}
+/** Parte a frase em ofertas: cada menção a modelo do estoque abre uma, desde que a anterior já tenha preço ou ano. */
+export function ofertas(f: string, por: PorModelo): string[] {
+  const cortes: number[] = [];
+  for (const m of f.matchAll(/[A-Za-zÀ-ú0-9][A-Za-zÀ-ú0-9-]*/g)) {
+    if (!por.has(semAcento(m[0]).replace(/-/g, ""))) continue;
+    const ini = cortes.length ? cortes[cortes.length - 1] : 0;
+    if (!/R\$\s*\d|\b(?:19|20)\d\d\b/.test(f.slice(ini, m.index))) continue;
+    // recua pra levar junto o conector: ", e um ", " e o ", " ou a "
+    const con = f.slice(0, m.index).match(/(?:,\s*|\s+)?(?:(?:e|ou)\s+)?(?:tamb[ée]m\s+)?(?:(?:tem|temos)\s+)?(?:(?:o|a|um|uma)\s+)?(?:[A-Z][\wÀ-ú-]*\s+)?$/)?.[0] ?? "";
+    cortes.push(m.index! - con.length);
+  }
+  // Lista do mesmo modelo: ", a Furgão 2022 de R$..." / " e uma 2017 por R$..." depois de um preço.
+  for (const m of f.matchAll(/(?:,\s*(?:e\s+)?|\s+(?:e|ou)\s+)(?:o|a|um|uma|outr[oa])\s+(?=[^,!?]{0,70}R\$)/g)) {
+    const antes = Math.max(0, ...cortes.filter((x) => x < m.index!));
+    if (/R\$\s*\d/.test(f.slice(antes, m.index)) && !cortes.some((x) => Math.abs(x - m.index!) <= 3)) cortes.push(m.index!);
+  }
+  cortes.sort((x, y) => x - y);
+  const out: string[] = []; let a = 0;
+  for (const c of cortes) { if (c > a) out.push(f.slice(a, c)); a = c; }
+  out.push(f.slice(a));
+  return out;
 }
 
 /**

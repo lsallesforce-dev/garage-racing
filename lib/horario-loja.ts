@@ -87,3 +87,31 @@ export function travaConviteHoje(resposta: string, s: SituacaoLoja): string | nu
   }).join("");
   return mudou ? r : null;
 }
+
+/** Loja SEM horário cadastrado: a IA não sugere "hoje" por conta própria (Bonitão, domingo: "Prefere vir hoje?"). */
+export function semConviteHojeSemHorario(resposta: string, s: SituacaoLoja, clienteAgora: string): string | null {
+  if (s.conhecida || !s.texto || /\b(?:hoje|hj|agora)\b/i.test(clienteAgora) && !/\?/.test(clienteAgora)) return null;
+  let mudou = false;
+  const r = resposta.split(/((?<=[.!?])\s+|\n+)/).map((f) => {
+    if (!RE_CONVITE_HOJE.test(f) && !/\b(?:prefere|quer|consegue|pode)\b[^.!?]{0,20}\b(?:vir|passar)\b[^.!?]{0,15}\bhoje\b/i.test(f)) return f;
+    if (!RE_VISITA.test(f) || /n[ãa]o (?:abr|funciona)|fechad/i.test(f)) return f;
+    mudou = true;
+    return "Que dia fica bom pra você passar aqui?";
+  }).join("");
+  return mudou ? r.replace(/(Que dia fica bom pra você passar aqui\?\s*)+/g, "Que dia fica bom pra você passar aqui? ").trim() : null;
+}
+
+/** Sem horário cadastrado, "pode vir que estamos por aqui" afirma que está aberta. Tira a frase. */
+export function semAbertaSemHorario(resposta: string, s: SituacaoLoja): string | null {
+  if (s.conhecida || !s.texto) return null;
+  const ABERTA = /\bestamos\s+(?:por\s+aqui|aqui|abert\w+)|\b(?:loja|gente)\s+(?:est[áa]|t[áa])\s+abert|\babert[oa]s?\s+(?:hoje|at[ée]|agora)/i;
+  let tirou = false;
+  // Split com captura: separador (quebra de linha = bolha) volta igual.
+  const r = resposta.split(/((?<=[.!?])\s+|\n+)/).filter((f) => {
+    if (!ABERTA.test(f) || /\?\s*$/.test(f) || /\b(?:confirm|verific|chec)\w*/i.test(f)) return true;
+    tirou = true;
+    return false;
+  }).join("").trim();
+  if (!tirou) return null;
+  return /\b(?:confirm|verific|chec)\w*/i.test(r) ? r : `${r} Preciso confirmar o horário da loja.`.trim();
+}
