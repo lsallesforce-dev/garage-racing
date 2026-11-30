@@ -5,6 +5,7 @@
 
 import { precosOferta, seloOferta } from "@/lib/oferta";
 import { travaCredito } from "@/lib/trava-credito";
+import { propostaDoCliente } from "@/lib/proposta-cliente";
 import { randomUUID } from "crypto";
 import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, parseGeminiJsonOuTexto, GEMINI_MODEL, GEMINI_FALLBACK_MODEL } from "@/lib/gemini";
 import { SchemaType, type ResponseSchema } from "@google/generative-ai";
@@ -1348,17 +1349,6 @@ async function veiculosCitadosNoTexto(texto: string, tenantUserId: string): Prom
  *  ancorada no início deixava a legenda inteira passar como fala do cliente — o
  *  lead da Carmatti que só disse "Tenho interesse no TORO!" recebeu de cara o
  *  pedido de CPF, e o preço do anúncio virou "entrada" (04/10 e 05/10). */
-// Cliente pedindo desconto ou fazendo contraproposta. Recebe o texto do
-// cliente já SEM o bloco do anúncio (que traz "De R$ X por R$ Y").
-// Não pega "mil km" nem a coleta de financiamento (essa sai antes, no 10d).
-export function propostaDoCliente(texto: string): boolean {
-  const t = (texto || "").toLowerCase().replace(/\d+(?:[.,]\d+)*\s*(?:mil\s*)?km\b/g, " ");
-  if (/\b(desconto|descontinho|menor (pre[çc]o|valor)|[uú]ltimo (pre[çc]o|valor)|abaixar?\b|baixar? (o|um|mais|esse|pra)|chorad|negoci[ao]|melhor (pre[çc]o|valor|proposta)|proposta)/.test(t)) return true;
-  if (/\b(faz|faria|fecha|fecharia|aceita|aceitaria|consegue|conseguiria|deixa|deixaria|sai|sairia|vende|venderia|pega|pegaria|topa)\b[^.?!\n]{0,30}?(\b\d{2,3}(?:[.,]\d{3})*\s*(?:mil|k)\b|\b\d{2,3}[.,]\d{3}\b|r\$\s*\d)/.test(t)) return true;
-  if (/(\ba|à) vista\b[^.?!\n]{0,25}\b(sai|fica|faz|quanto)\b/.test(t)) return true;
-  return false;
-}
-
 function semBlocosDeContexto(msg: string): string {
   return msg
     .replace(/\[(?:Contexto do link|Lead veio do anúncio|Veículo identificado pelo anúncio|Mercado Livre:)[\s\S]*?\]\s*/g, "")
