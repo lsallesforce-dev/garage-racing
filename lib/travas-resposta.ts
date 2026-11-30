@@ -1,8 +1,11 @@
 // Todas as travas pós-Gemini do agente, na ordem em que rodam. Uma função só pra
 // que produção e replay testem o MESMO caminho (30/11: testei as travas soltas e
 // uma frase com dois preços passou em produção). Sem banco aqui: quem chama injeta.
-import { travaVistoriaIpva, travaCarroTrocado, carroApresentado, travaCidade, type CarroEstoque } from "@/lib/trava-afirmacoes";
+import { travaVistoriaIpva, travaCarroTrocado, carroApresentado, travaCidade } from "@/lib/trava-afirmacoes";
 import { travaEstado } from "@/lib/trava-estado";
+import { travaAssunto, type CarroAssunto } from "@/lib/trava-assunto";
+import { travaOfertaMidia } from "@/lib/trava-oferta-midia";
+import { nomeModelo, semAcento } from "@/lib/trava-afirmacoes";
 import { travaPresenca } from "@/lib/trava-presenca";
 import { travaConviteHoje, semConviteHojeSemHorario, semAbertaSemHorario, type SituacaoLoja } from "@/lib/horario-loja";
 import { midiaAfirmadaNoPassado } from "@/lib/midia-citada";
@@ -14,7 +17,7 @@ export interface EntradaTravas {
   /** Conversa em ordem; `bruto` inclui a legenda do anúncio (preço que o cliente viu). */
   falas: { role: string; texto: string; bruto: string }[];
   userMessageBruta: string;
-  estoque: CarroEstoque[];
+  estoque: CarroAssunto[];
   /** Mensagens que um humano da loja mandou nesta conversa. */
   humanas: string[];
   textosDaLoja: (string | null | undefined)[];
@@ -27,6 +30,8 @@ export interface EntradaTravas {
   midiaNoTurno: { foto: boolean; video: boolean };
   /** Pediu foto e o pacote já tinha ido: nada saiu neste turno. */
   fotosJaEnviadas?: boolean;
+  /** Mídia DESTE carro já entregue ao lead (fora o que saiu neste turno). */
+  midiaDoCarro?: (carro: any) => Promise<{ foto: boolean; video: boolean }>;
   midiaJaEnviada: () => Promise<{ foto: boolean; video: boolean }>;
 }
 export interface SaidaTravas { resposta: string; focoId: string | null; instrucoes: string[]; log: string[] }
@@ -77,6 +82,14 @@ export async function aplicarTravas(p: EntradaTravas): Promise<SaidaTravas> {
   const apresentado = carroApresentado(r, p.estoque);
   if (apresentado && apresentado !== focoId) { log.push(`foco: ${focoId} → ${apresentado}`); focoId = apresentado; }
 
+  const doEstoque = (id: string | null) => p.estoque.find((v) => v.id === id) ?? null;
+  const assunto = travaAssunto({
+    resposta: r, clienteAgora: p.clienteAgora, estoque: p.estoque, foco: doEstoque(p.focoId) ?? doEstoque(p.principal?.id ?? null),
+    clienteAntes: p.falas.filter((f) => f.role === "user").map((f) => f.texto),
+    agenteAntes: p.falas.filter((f) => f.role === "model").map((f) => f.texto),
+  });
+  if (assunto) { log.push(`assunto(${assunto.motivo})`); marca("carro do assunto", assunto.resposta, assunto.instrucao); }
+
   let foco = focoId ? p.carregado(focoId) : p.principal;
   if (!foco && focoId && /vistoria|cautelar|laudo|ipva|original|bat(?:ido|ida)|sinistro|leil|restri|detalhe|avaria|retoque|revis|manuten|dono|pneu|documenta/i.test(r)) foco = await p.buscarVeiculo(focoId);
   const textosDaLoja = [
@@ -112,6 +125,19 @@ export async function aplicarTravas(p: EntradaTravas): Promise<SaidaTravas> {
   // Nada saiu agora: "Confere aí!" / "estão chegando" seria mentira.
   if (p.fotosJaEnviadas && !/\b(?:aqui em cima|acima|mais em cima)\b/i.test(r) || p.fotosJaEnviadas && /chegando|a caminho|segue|te mando agora|estou (?:te )?(?:mandando|enviando)/i.test(r)) {
     marca("fotos já enviadas", FOTOS_JA_ENVIADAS);
+  }
+
+  const carroOferta = (focoId ? p.carregado(focoId) : null) ?? p.principal;
+  if (/\b(?:fotos?|v[íi]deos?)\b/i.test(r) && /\?/.test(r)) {
+    const antes = carroOferta && p.midiaDoCarro ? await p.midiaDoCarro(carroOferta) : { foto: false, video: false };
+    const ja = { foto: antes.foto || p.midiaNoTurno.foto, video: antes.video || p.midiaNoTurno.video };
+    const meu = nomeModelo(carroOferta?.modelo);
+    const oferta = travaOfertaMidia({
+      resposta: r, ja, saiuAgora: p.midiaNoTurno.foto || p.midiaNoTurno.video,
+      // "Quer ver as fotos do Onix?" com outro carro em foco é outra oferta.
+      citaOutroCarro: (f) => { const ws = new Set(semAcento(f).split(/[^a-z0-9-]+/).map((w) => w.replace(/-/g, ""))); return p.estoque.some((v) => { const m = nomeModelo(v.modelo); return m.length >= 3 && m !== meu && ws.has(m); }); },
+    });
+    if (oferta) marca("oferta de mídia já enviada", oferta);
   }
 
   const passado = midiaAfirmadaNoPassado(r);

@@ -135,7 +135,7 @@ export interface CarroEstoque {
 
 /** Há carro cadastrado com o ano no lugar do modelo. ("2008" da Peugeot fica de fora: ambíguo.) */
 const EH_ANO = /^(?:19|20)\d{2}$/;
-const GENERICAS = new Set(["novo", "nova", "pick", "pick-up", "cabine", "grand", "super", "city", "new", "the", "moto", "flex", "aut", "land", "range"]);
+const GENERICAS = new Set(["novo", "nova", "pick", "pick-up", "cabine", "grand", "super", "city", "new", "the", "moto", "sedan", "hatch", "suv", "picape", "pickup", "flex", "aut", "land", "range"]);
 /** "HB20S C.Style..." → "hb20s"; "T-Cross" → "tcross"; "208" e "C3" valem (têm dígito ou 2+ letras). */
 export function nomeModelo(modelo: string | null | undefined): string {
   const t = semAcento(modelo ?? "").split(/[\s/]+/).find((w) => w.length >= 2 && !GENERICAS.has(w) && !EH_ANO.test(w)) ?? "";

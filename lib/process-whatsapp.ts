@@ -4705,9 +4705,9 @@ Responda apenas com o JSON, sem markdown.`;
           };
           const falas = historico.map((h: any) => ({ role: h?.role, texto: semBlocosDeContexto(String(h?.parts?.[0]?.text ?? "")), bruto: String(h?.parts?.[0]?.text ?? "") }));
           const [estoqueTrava, humanas] = await Promise.all([
-            /\d/.test(aiResponse)
+            lead || /\d/.test(aiResponse)
               ? supabaseAdmin.from("veiculos")
-                  .select("id, marca, modelo, ano, ano_modelo, preco_sugerido, preco_de, quilometragem_estimada, cambio, status_venda")
+                  .select("id, marca, modelo, versao, cor, motor, ano, ano_modelo, preco_sugerido, preco_de, quilometragem_estimada, cambio, status_venda")
                   .eq("user_id", tenantUserId).neq("status_venda", "VENDIDO").then((r) => r.data ?? [])
               : Promise.resolve([] as any[]),
             lead
@@ -4735,6 +4735,17 @@ Responda apenas com o JSON, sem markdown.`;
             cidadeForte: cidadeDita?.forte ? cidadeDita.nome : null,
             midiaNoTurno: { foto: fotoEnviada, video: videoEnviado },
             fotosJaEnviadas: clientePediuFoto && !fotoEnviada && !videoEnviado && fotosJaEnviadasAntes,
+            midiaDoCarro: async (carro: any) => {
+              if (!lead || !carro) return { foto: false, video: false };
+              const { data } = await supabaseAdmin.from("mensagens").select("media_tipo, media_url, content")
+                .eq("lead_id", lead.id).eq("remetente", "agente").in("media_tipo", ["foto", "video"])
+                .order("created_at", { ascending: false }).limit(200);
+              const urls = new Set([carro.capa_marketing_url, ...(carro.fotos ?? [])].filter(Boolean));
+              return {
+                foto: (data ?? []).some((m: any) => m.media_tipo === "foto" && urls.has(m.media_url)),
+                video: (data ?? []).some((m: any) => m.media_tipo === "video" && m.content === `🎥 ${nomeCarroLimpo(carro)}`),
+              };
+            },
             midiaJaEnviada: async () => {
               if (!lead) return { foto: false, video: false };
               const { data } = await supabaseAdmin.from("mensagens").select("media_tipo")
