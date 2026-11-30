@@ -640,12 +640,14 @@ export async function POST(req: NextRequest) {
       // Texto "de verdade" do gerente — ignora o placeholder de foto, que pode ser
       // eco de uma foto que a PRÓPRIA IA enviou (foto/vídeo fromMe não viram takeover).
       const ehTextoGerente = !!txtFromMe && txtFromMe !== "[Cliente enviou foto(s) do veículo]";
-      if (ehChatConsigo) {
+      // Aviso que o próprio agente mandou pro número da loja: o chat pode chegar
+      // como LID, então confere também pelo eco gravado no envio.
+      const cliente = (chatPhone || "").replace(/\D/g, "");
+      if (ehChatConsigo || (!!numAgente && !!txtFromMe && await isAgentEcho(numAgente, txtFromMe))) {
         console.log(`📝 [Auto-chat] Anotação do dono no próprio número — ignorada.`);
         return NextResponse.json({ status: "ignored_self_chat" });
       }
 
-      const cliente = (chatPhone || "").replace(/\D/g, "");
       if ((ehTextoGerente || ehAudio) && cliente && tenantUserId) {
         // Áudio: eco marcado só por telefone (voz não tem texto pra hashear). Texto: hash do conteúdo.
         const ehEco = ehAudio ? await isAgentAudioEcho(cliente) : await isAgentEcho(cliente, txtFromMe);

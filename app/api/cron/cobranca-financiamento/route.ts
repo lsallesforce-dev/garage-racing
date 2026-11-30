@@ -115,6 +115,10 @@ export async function GET(req: NextRequest) {
     const soDig = (s: any) => String(s ?? "").replace(/\D/g, "").replace(/^(?=\d{10,11}$)/, "55");
     const gerente = soDig(cfg.whatsapp);
     const agente = soDig(cfg.whatsapp_agente);
+    // Gerente == número da loja: no lead-only (celular do dono) não manda; fora
+    // dele o aviso vai pro "Mensagens para mim", onde ninguém responde ao sistema.
+    const avisoNoProprioNumero = !!gerente && gerente === agente;
+    const semDestino = !gerente || (avisoNoProprioNumero && cfg.ia_modo_lead_only === true);
     const financeiro = soDig(cfg.whatsapp_financeiro);
 
     const desdeMax = new Date(Date.now() - HORAS_MAX * 3600_000).toISOString();
@@ -137,7 +141,7 @@ export async function GET(req: NextRequest) {
       (abertos ?? []).find((a: any) => a.lead_id === leadId && a.tipo === tipo) as { criado_em: string } | undefined;
 
     // ── Resumo das 8h: quentes passados pra loja sem nenhuma resposta humana ──
-    if (comercial && agoraSP().hora === 8 && gerente && gerente !== agente) {
+    if (comercial && agoraSP().hora === 8 && !semDestino) {
       const { allowed } = await rateLimit(`resumo_quentes:${tenant}`, 1, 20 * 3600);
       if (allowed) {
         const tres = new Date(Date.now() - 3 * 86400_000).toISOString();
@@ -215,14 +219,14 @@ export async function GET(req: NextRequest) {
 
       // ── A. Cobra o gerente ────────────────────────────────────────────────
       if (!a && !pedidoVelho) {
-        if (minutosDesde(desde) < MIN_ATE_COBRAR_GERENTE || !gerente || gerente === agente) continue;
+        if (minutosDesde(desde) < MIN_ATE_COBRAR_GERENTE || semDestino) continue;
         if (!(await abrir(T_GERENTE, `${quem}: pedido de simulação de ${horaBRT(desde)} sem resposta`))) continue;
         acoes++;
         const texto =
           `⏰ *Passou o financiamento do cliente?*\n\n👤 ${quem}` +
           (carro ? `\n🚗 ${carro}` : "") + (entrada ? `\n💰 Entrada: ${entrada}` : "") +
           `\n\nEle mandou os dados em ${horaBRT(desde)} e está esperando a simulação.\n👉 https://wa.me/${l.wa_id}` +
-          `\n\nPode me responder aqui mesmo (ex.: "já passei", "ficha não aprovou", "faço à tarde") que eu aviso o cliente.`;
+          (avisoNoProprioNumero ? "" : `\n\nPode me responder aqui mesmo (ex.: "já passei", "ficha não aprovou", "faço à tarde") que eu aviso o cliente.`);
         // O gerente responde direto pro número da loja — lib/gerente-dialogo usa
         // isto pra saber de qual cliente ele está falando.
         await setGerenteFoco(tenant, l.wa_id);

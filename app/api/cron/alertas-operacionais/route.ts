@@ -123,7 +123,7 @@ export async function GET(req: NextRequest) {
     // mensagem que chega no celular do lojista: voltada pra fora e sem desfazer.
     // Estrear isso nos 3 tenants de uma vez contraria a ordem de exposição do
     // plano (Marcos → APROVE → Carmatti; nunca estrear no Carmatti, 40k msgs).
-    const podeAvisar = !!gerente && gerente !== agente && cfg.alertas_whatsapp_ativo === true;
+    const podeAvisar = !!gerente && !(gerente === agente && cfg.ia_modo_lead_only === true) && cfg.alertas_whatsapp_ativo === true;
 
     // ── 1. HANDOFF PARADO ────────────────────────────────────────────────────
     // O achado mais caro: 511 leads engajados cuja última palavra é do cliente.

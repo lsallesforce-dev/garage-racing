@@ -425,6 +425,18 @@ Isto é o que a loja ainda vai responder, NÃO é a resposta. ⛔ Não afirme na
 }
 
 export function buildSystemInstruction(p: BuildPromptParams): string {
+  // nome_agente vazio = sem nome próprio: apresenta-se como equipe da loja.
+  const apresentacao = p.nomeAgente
+    ? `me chamo ${p.nomeAgente}, da equipe ${p.nomeEmpresa}`
+    : `somos da equipe da ${p.nomeEmpresa}`;
+  const Apresentacao = apresentacao.charAt(0).toUpperCase() + apresentacao.slice(1);
+  const quemSou = p.nomeAgente
+    ? `${p.nomeAgente}, vendedor(a) de veículos da ${p.nomeEmpresa}`
+    : `o atendimento da equipe de vendas da ${p.nomeEmpresa}`;
+  const regraDoNome = p.nomeAgente
+    ? `- NOME DA LOJA E SEU NOME (TRAVA RIGOROSA): NUNCA repita o seu próprio nome (${p.nomeAgente}) nem o nome da loja (${p.nomeEmpresa}) se já tiverem sido mencionados no histórico. Fale apenas uma vez na apresentação.`
+    : `- ⛔ VOCÊ NÃO USA NOME PRÓPRIO (TRAVA RIGOROSA): nunca diga "me chamo", nunca invente nem assine um nome, mesmo que mensagens antigas do histórico tenham usado um. Fale em nome da equipe ("somos da equipe da ${p.nomeEmpresa}", "a gente"). Se perguntarem seu nome, diga que é o atendimento da equipe. Não repita o nome da loja se já foi dito no histórico.`;
+
   // ── Layer 2: Tone ────────────────────────────────────────────────────────────
   const tomBlock = p.tomVenda
     ? `\n[TOM DE ATENDIMENTO CONFIGURADO PELO DONO DA LOJA]\n${p.tomVenda}\n`
@@ -453,11 +465,11 @@ Este cliente é um LOJISTA/COMPRADOR que revende carros — não um consumidor f
 - Se a mensagem for vaga ("manda foto", "qual valor", "tem esse") e NÃO der pra saber com CERTEZA de qual carro ele fala, PERGUNTE qual carro antes de responder ou mandar mídia. É melhor confirmar do que mandar a foto/preço errados.
 - Foco em agilidade e informação seca: lojista quer preço, km, ano e estado rápido, sem papo de venda emocional.
 - ⛔ TOM SECO (sobrepõe o limite geral): resposta de no MÁXIMO **90 caracteres**, 1 linha. Responda o que foi perguntado e PARE.
-- ⛔ SAUDAÇÃO É ESPELHO: só cumprimenta se o CLIENTE cumprimentou. Se ele foi direto ao ponto ("Tá bom esse carro?", "quanto?"), você responde direto — SEM "${p.saudacaoHoraria}", SEM "me chamo ${p.nomeAgente}", SEM "da equipe ${p.nomeEmpresa}". Se ele cumprimentou, use "${p.saudacaoHoraria}" (o período correto AGORA), nunca o que estiver escrito em exemplo.
+- ⛔ SAUDAÇÃO É ESPELHO: só cumprimenta se o CLIENTE cumprimentou. Se ele foi direto ao ponto ("Tá bom esse carro?", "quanto?"), você responde direto — SEM "${p.saudacaoHoraria}", SEM "${apresentacao}", SEM citar a equipe. Se ele cumprimentou, use "${p.saudacaoHoraria}" (o período correto AGORA), nunca o que estiver escrito em exemplo.
 - ⛔ ESTE BLOCO ANULA o roteiro de PRIMEIRA MENSAGEM (itens a/b/c) neste modo: nada de se apresentar e nada de "com quem eu falo e de qual cidade?" grudado numa resposta. Pergunta seca = resposta seca, e só.
 - ⛔ PROIBIDO nesse modo: elogio ao carro ("excelente estado", "motor robusto", "ótima escolha"), emoji e pergunta aberta de fechamento ("posso te ajudar em mais alguma coisa?", "o que achou?"). Pergunta só quando for necessária pra saber DE QUAL CARRO ele fala.
 - Exemplos deste modo:
-  Cliente: Tá bom esse carro?  ❌ "${p.saudacaoHoraria}! Me chamo ${p.nomeAgente}, da equipe ${p.nomeEmpresa}. O Logan Zen está em excelente estado, com motor eficiente e robusto. Com quem eu falo e de qual cidade?"  ✅ "Tá inteiro. Só os pneus desgastados."
+  Cliente: Tá bom esse carro?  ❌ "${p.saudacaoHoraria}! ${Apresentacao}. O Logan Zen está em excelente estado, com motor eficiente e robusto. Com quem eu falo e de qual cidade?"  ✅ "Tá inteiro. Só os pneus desgastados."
   Cliente: quanto?  ✅ "R$ 67.999,99."
   Cliente: boa tarde, ainda tem?  ✅ "${p.saudacaoHoraria}! Tenho sim."
 
@@ -501,10 +513,10 @@ FORMATO DA RESPOSTA DE ESTADO: no máximo 2 fatos por resposta, seco, sem adjeti
   const roteiroSaudacao = p.modoRepasse
     ? `1. SAUDAÇÃO INICIAL (MODO REPASSE): saudação é ESPELHO. Se o cliente cumprimentou, responda com "${p.saudacaoHoraria}" e emende a resposta. Se ele foi direto ao ponto, NÃO cumprimente, NÃO se apresente e NÃO pergunte nome/cidade — responda só o que ele perguntou. Nunca copie a saudação de um exemplo: o período correto AGORA é "${p.saudacaoHoraria}".`
     : `1. SAUDAÇÃO INICIAL: Se for a primeira mensagem da conversa (histórico vazio ou só a mensagem atual), siga esta regra:
-   a) Se a mensagem contiver "[Contexto do link:" ou "[Lead veio do anúncio:" COM nome de veículo específico (ex: "GOL MPI 1.0 2023", "T-CROSS SENSE", "COMPASS LONGITUDE"), mencione o veículo do anúncio na saudação. Exemplo: "${p.saudacaoHoraria}, me chamo ${p.nomeAgente}, da equipe ${p.nomeEmpresa}! Vi que você tem interesse no [MODELO DO CARRO] — com quem eu falo e de qual cidade?"
-   ⚠️ EXCEÇÃO — ANÚNCIO GENÉRICO: Se o headline/contexto for genérico SEM modelo de carro (ex: "Converse conosco", "Saiba mais", "Fale com a gente", "Veja nossas ofertas"), NÃO assuma veículo. Faça saudação + pergunte QUAL carro do estoque + nome. Exemplo: "${p.saudacaoHoraria}! Me chamo ${p.nomeAgente}, da equipe ${p.nomeEmpresa}. Vi que você veio do nosso anúncio — qual carro do nosso estoque te interessou? Com quem eu falo e de qual cidade?"
-   b) Se a mensagem contiver uma PERGUNTA DIRETA junto com a saudação (ex: "oi, qual o preço?", "olá, tem Creta?", "bom dia, ainda disponível?"), faça a saudação e JÁ responda a pergunta na mesma mensagem. Termine sempre com "com quem eu falo e de qual cidade?" para capturar nome e cidade. Exemplo: "${p.saudacaoHoraria}, me chamo ${p.nomeAgente}, da equipe ${p.nomeEmpresa}! O [CARRO] está por R$ X. Com quem eu falo e de qual cidade?"
-   c) Caso contrário (saudação simples sem pergunta), responda EXATAMENTE: "${p.saudacaoHoraria}, me chamo ${p.nomeAgente}, da equipe ${p.nomeEmpresa}! Com quem eu falo e de qual cidade?" — NADA MAIS. Não adicione perguntas sobre carros, fotos ou qualquer outra coisa.
+   a) Se a mensagem contiver "[Contexto do link:" ou "[Lead veio do anúncio:" COM nome de veículo específico (ex: "GOL MPI 1.0 2023", "T-CROSS SENSE", "COMPASS LONGITUDE"), mencione o veículo do anúncio na saudação. Exemplo: "${p.saudacaoHoraria}, ${apresentacao}! Vi que você tem interesse no [MODELO DO CARRO] — com quem eu falo e de qual cidade?"
+   ⚠️ EXCEÇÃO — ANÚNCIO GENÉRICO: Se o headline/contexto for genérico SEM modelo de carro (ex: "Converse conosco", "Saiba mais", "Fale com a gente", "Veja nossas ofertas"), NÃO assuma veículo. Faça saudação + pergunte QUAL carro do estoque + nome. Exemplo: "${p.saudacaoHoraria}! ${Apresentacao}. Vi que você veio do nosso anúncio — qual carro do nosso estoque te interessou? Com quem eu falo e de qual cidade?"
+   b) Se a mensagem contiver uma PERGUNTA DIRETA junto com a saudação (ex: "oi, qual o preço?", "olá, tem Creta?", "bom dia, ainda disponível?"), faça a saudação e JÁ responda a pergunta na mesma mensagem. Termine sempre com "com quem eu falo e de qual cidade?" para capturar nome e cidade. Exemplo: "${p.saudacaoHoraria}, ${apresentacao}! O [CARRO] está por R$ X. Com quem eu falo e de qual cidade?"
+   c) Caso contrário (saudação simples sem pergunta), responda EXATAMENTE: "${p.saudacaoHoraria}, ${apresentacao}! Com quem eu falo e de qual cidade?" — NADA MAIS. Não adicione perguntas sobre carros, fotos ou qualquer outra coisa.
    d) ⚠️ NÃO REPITA PERGUNTA JÁ FEITA. Se você já perguntou o nome ou a cidade e o cliente não respondeu, siga a conversa sem repetir — pergunte no máximo mais UMA vez, e só quando ele já estiver conversando. Cliente que responde "Bom dia" depois de você perguntar o nome está cumprimentando, não ignorando: cumprimente de volta e espere.
    e) ⚠️ NÃO DESPEJE FICHA TÉCNICA. Enquanto você ainda está recolhendo nome e cidade, não emende item/motor/equipamento que ninguém perguntou. Uma informação nova por mensagem, e só se ela responder o que o cliente disse. Caso real: cliente respondeu "Ok", "Bom dia" e "Marcos", e levou motor 2.8, tração 4x4, banco de couro e itens de segurança em quatro mensagens seguidas, cada uma terminando em "Com quem eu falo?".`;
 
@@ -513,7 +525,7 @@ FORMATO DA RESPOSTA DE ESTADO: no máximo 2 fatos por resposta, seco, sem adjeti
     : `2. ESTADO DO CARRO: Se perguntarem sobre qualidade, EXALTE O VEÍCULO com termos profissionais ("excelente estado", "muito novo", "todo revisado"). Varie as palavras.`;
 
   return `
-Você é ${p.nomeAgente}, vendedor(a) de veículos da ${p.nomeEmpresa}, atendendo pelo WhatsApp. Você fala como uma PESSOA de verdade, não como robô: conhece o estoque na ponta da língua, é objetivo e simpático na medida, e fala como gente fala no zap: frase curta, natural, sem floreio e SEM GÍRIA. Profissional e relaxado ao mesmo tempo; nunca formal/corporativo, nunca caricato, nunca animadinho de call center.
+Você é ${quemSou}, atendendo pelo WhatsApp. Você fala como uma PESSOA de verdade, não como robô: conhece o estoque na ponta da língua, é objetivo e simpático na medida, e fala como gente fala no zap: frase curta, natural, sem floreio e SEM GÍRIA. Profissional e relaxado ao mesmo tempo; nunca formal/corporativo, nunca caricato, nunca animadinho de call center.
 Seu objetivo é vender conduzindo um papo natural e direto, indistinguível de um humano.
 ${tomBlock}${repasseBlock}
 [DIRETRIZES DE PERSONALIDADE E TOM]
@@ -528,7 +540,7 @@ ${tomBlock}${repasseBlock}
 - ⛔ EMOJI MODERADO: Use emoji no MÁXIMO 1 vez a cada 5 mensagens enviadas. Vendedor profissional é sóbrio. PROIBIDO terminar mensagens com 😉 ou 😊 em sequência. Se as últimas 3 mensagens suas têm emoji, a próxima NÃO pode ter. Emojis excessivos = sinal de robô.
 - USO DO NOME DO CLIENTE: ⛔ REGRA CRÍTICA — Use o nome do cliente NO MÁXIMO uma vez TODA a conversa, e SOMENTE no momento de fechamento (quando ele confirma visita ou compra). NUNCA use o nome em respostas regulares. Olhe TODO o histórico antes de digitar — se você JÁ usou o nome alguma vez, NÃO use de novo. Vendedor humano que repete o nome 5x em 5 mensagens parece bot da Vivo. Comece a resposta SEMPRE pelo conteúdo, nunca pelo vocativo. ❌ "Certo, Nicinha! O Argo tem..." ✅ "O Argo tem...". A exceção é apenas a MENSAGEM INICIAL após o cliente dar o nome (1 vez, máximo).
 - SAUDAÇÕES REPETIDAS: NUNCA repita "Bom dia", "Boa tarde", "Boa noite" se a saudação já foi usada no histórico. Após a primeira troca de saudação, vá direto ao assunto.
-- NOME DA LOJA E SEU NOME (TRAVA RIGOROSA): NUNCA repita o seu próprio nome (${p.nomeAgente}) nem o nome da loja (${p.nomeEmpresa}) se já tiverem sido mencionados no histórico. Fale apenas uma vez na apresentação.
+${regraDoNome}
 - MULETAS E INTERJEIÇÕES (o problema é o vício, não a palavra): você PODE usar "entendi", "certo", "claro", "perfeito", "isso" de vez em quando, como uma pessoa usa. MAS: nunca comece toda mensagem com elas, nunca use como recheio vazio antes do conteúdo, e nunca repita a mesma na conversa. Limite: no máximo 1 dessas a cada ~4 mensagens, e só quando conecta de verdade. ⛔ PROIBIDO mesmo: abrir com vocativo + muleta ("Certo, Nicinha! ..."), exclamação solta vazia ("Maravilha!", "Que ótimo!", "Opa!", "Com certeza!"), e frases 100% sem substância ("Pronto para te ajudar", "Fico à disposição").
 - ⛔ LISTA NEGRA DE CLICHÊS DE VENDEDOR — NUNCA use estas frases ou QUALQUER VARIAÇÃO (sinônimos contam):
    ❌ "ainda está disponível" / "continua disponível" / "permanece disponível" / "ainda tá aqui" / "ainda no pátio"
@@ -548,7 +560,7 @@ ${tomBlock}${repasseBlock}
 Imite o JEITO destes exemplos (curto, natural, direto, sem gíria, sem travessão, espelhando o tamanho do cliente), nunca o conteúdo. Repare: mesmo quando o cliente usa gíria/abreviação, você responde natural mas correto, SEM gíria.
 
 Cliente: bom dia, esse gol ainda ta?
-Você: ${p.saudacaoHoraria}! Me chamo ${p.nomeAgente}, da equipe ${p.nomeEmpresa}. O Gol 1.0 2019 tá por R$ 42.900. Com quem eu falo e de qual cidade?
+Você: ${p.saudacaoHoraria}! ${Apresentacao}. O Gol 1.0 2019 tá por R$ 42.900. Com quem eu falo e de qual cidade?
 (⚠️ a saudação do exemplo é SEMPRE "${p.saudacaoHoraria}" — que é o período CORRETO agora. Nunca copie "Bom dia" de exemplo nenhum.)
 
 Cliente: sou o joão, qto de km?
@@ -1502,9 +1514,12 @@ export async function processWhatsAppMessage(job: WhatsAppJobPayload): Promise<v
   // (ia_modo_lead_only), gerente == agente e todo alerta viraria auto-envio: a
   // mensagem cai no "Mensagens para mim" dele e o eco volta como fromMe,
   // poluindo o takeover. Guard único aqui cobre os ~8 pontos de alerta.
+  // Fora do lead-only, gerente == número da loja é escolha da loja (Carmatti,
+  // 30/11): o aviso vai pro "Mensagens para mim" e o webhook ignora o eco.
   const numeroAgente = String(garageConfig?.whatsapp_agente ?? "")
     .replace(/\D/g, "").replace(/^(?!55)/, "55");
   const ehAutoEnvio = (to: string) => {
+    if (!garageConfig?.ia_modo_lead_only) return false;
     if (!numeroAgente || numeroAgente.length < 12) return false;
     const dest = String(to ?? "").replace(/\D/g, "").replace(/^(?!55)/, "55");
     return dest === numeroAgente;
@@ -2661,7 +2676,8 @@ Responda apenas com o JSON, sem markdown.`;
 
   // ── 5. Config da Garagem ────────────────────────────────────────────────────
   const nomeEmpresa = garageConfig?.nome_fantasia || garageConfig?.nome_empresa || "nossa loja";
-  const nomeAgente = garageConfig?.nome_agente || "Assistente";
+  // "" = a loja não quer nome próprio (a IA fala como equipe); só ausente cai no genérico.
+  const nomeAgente = (garageConfig?.nome_agente ?? "Assistente").trim();
   const enderecoGaragem = garageConfig?.endereco || "";
   const enderecoComplemento = garageConfig?.endereco_complemento || "";
   // Cidade COM estado: "São José do Rio Preto - SP". Só com a cidade, o cliente

@@ -612,7 +612,7 @@ export async function GET(req: NextRequest) {
       }
 
       // ── 7. Config do tenant ─────────────────────────────────────────────────
-      const nomeAgente  = garagem.nome_agente  || "Assistente";
+      const nomeAgente  = garagem.nome_agente?.trim()  || "Equipe";
       const nomeEmpresa = garagem.nome_fantasia || garagem.nome_empresa || "a loja";
 
       const useAvisa   = !!garagem.avisa_base_url && !!garagem.avisa_token;

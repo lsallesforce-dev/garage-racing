@@ -176,7 +176,7 @@ export async function POST(req: NextRequest) {
   }
 
   // ── Gera mensagem de reengajamento ───────────────────────────────────────────
-  const nomeAgente  = cfg.nome_agente ?? "assistente";
+  const nomeAgente  = cfg.nome_agente?.trim() || "Equipe";
   const nomeEmpresa = cfg.nome_fantasia ?? cfg.nome_empresa ?? "nossa loja";
   const historicoFmt = mensagensOrdenadas
     .map(m => `${m.remetente === "usuario" ? "Cliente" : nomeAgente}: ${m.content}`)

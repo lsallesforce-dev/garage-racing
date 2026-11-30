@@ -86,7 +86,7 @@ export async function POST(
 
   const tenantUserId: string = config.user_id;
   const nomeEmpresa: string  = config.nome_fantasia || config.nome_empresa || "nossa loja";
-  const nomeAgente: string   = config.nome_agente || "equipe";
+  const nomeAgente: string   = config.nome_agente || "a equipe";
 
   // ── 3. Gate de assinatura ─────────────────────────────────────────────────
   const agora = new Date();

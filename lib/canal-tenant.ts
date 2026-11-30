@@ -29,7 +29,7 @@ export type Canal = {
 export async function carregarCanal(tenant: string): Promise<Canal | null> {
   const { data } = await supabaseAdmin
     .from("config_garage")
-    .select("nome_empresa, nome_fantasia, whatsapp, whatsapp_financeiro, whatsapp_agente, avisa_base_url, avisa_token, meta_phone_id, meta_access_token")
+    .select("nome_empresa, nome_fantasia, whatsapp, whatsapp_financeiro, whatsapp_agente, ia_modo_lead_only, avisa_base_url, avisa_token, meta_phone_id, meta_access_token")
     .eq("user_id", tenant)
     .order("created_at", { ascending: false })
     .limit(1);
@@ -62,7 +62,9 @@ export async function enviarCliente(c: Canal, leadId: string, waId: string, text
 /** Alerta pro gerente: Avisa direto; Cloud API na janela → texto, fora → template, senão fila. */
 export async function enviarGerente(c: Canal, tenant: string, texto: string, clientePhone: string, destino?: string | null) {
   const to = destino ?? c.gerente;
-  if (!to || ehAutoEnvio(c, to)) return;
+  // Aviso (sem resposta esperada) pode ir pro próprio número da loja, menos no
+  // modo lead-only (celular pessoal do dono). Perguntas sim/não continuam fora.
+  if (!to || (c.cfg.ia_modo_lead_only && ehAutoEnvio(c, to))) return;
   if (c.useAvisa) { await sendAvisaMessage(to, texto, c.avisa, { typing: false }); return; }
   let ok = false;
   if (await gerenteNaJanela(tenant)) ok = !!(await sendMetaMessage(to, texto, c.meta).catch(() => null));
