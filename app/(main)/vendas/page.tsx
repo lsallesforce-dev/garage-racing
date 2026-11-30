@@ -1666,13 +1666,22 @@ export default function VendasPage() {
   const normalizar = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const anoDe   = (v: Veiculo) => String(v.ano_modelo || v.ano || "");
   const valorDe = (v: Veiculo) => v.preco_venda_final ?? v.preco_sugerido ?? 0;
-  const marcasUnicas = [...new Set(veiculos.map((v) => v.marca).filter(Boolean))].sort();
+  // A FIPE grava "GM - Chevrolet" e o cadastro manual "Chevrolet": é a mesma marca.
+  const chaveMarca = (m: string | null) => normalizar(m ?? "").replace(/^\w+\s+-\s+/, "").trim();
+  const marcasUnicas = [...veiculos.reduce((mapa, v) => {
+    const k = chaveMarca(v.marca);
+    const nome = (v.marca ?? "").replace(/^\w+\s+-\s+/, "").trim();
+    // Entre "HONDA" e "Honda", mostra a que não está toda em maiúsculas.
+    const atual = mapa.get(k);
+    if (k && (!atual || (atual === atual.toUpperCase() && nome !== nome.toUpperCase()))) mapa.set(k, nome);
+    return mapa;
+  }, new Map<string, string>())].sort((a, b) => a[0].localeCompare(b[0]));
   const anosUnicos   = [...new Set(veiculos.map(anoDe).filter(Boolean))].sort((a, b) => b.localeCompare(a));
   const termos       = normalizar(filtroModelo).split(/\s+/).filter(Boolean);
   const temFiltro    = !!(filtroMarca || filtroModelo || filtroAno || filtroValorMin || filtroValorMax);
 
   const filtrados = (filtro === "todos" ? veiculos : filtro === "estoque" ? estoque : vendidos).filter((v) => {
-    if (filtroMarca && v.marca !== filtroMarca) return false;
+    if (filtroMarca && chaveMarca(v.marca) !== filtroMarca) return false;
     if (filtroAno && anoDe(v) !== filtroAno) return false;
     if (filtroValorMin && valorDe(v) < Number(filtroValorMin)) return false;
     if (filtroValorMax && valorDe(v) > Number(filtroValorMax)) return false;
@@ -1889,7 +1898,7 @@ export default function VendasPage() {
                 <label htmlFor="vendas-marca" className="text-[9px] font-black uppercase tracking-widest text-gray-400 px-1">Marca</label>
                 <select id="vendas-marca" value={filtroMarca} onChange={(e) => setFiltroMarca(e.target.value)} className="bg-gray-50 border border-gray-100 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-gray-700 placeholder-gray-300 focus:outline-none focus:border-red-300 focus:ring-1 focus:ring-red-100 transition-all">
                   <option value="">Todas</option>
-                  {marcasUnicas.map((m) => <option key={m} value={m}>{m}</option>)}
+                  {marcasUnicas.map(([k, nome]) => <option key={k} value={k}>{nome}</option>)}
                 </select>
               </div>
               <div className="flex flex-col gap-0.5 min-w-0">
