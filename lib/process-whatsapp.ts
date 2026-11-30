@@ -5,6 +5,10 @@
 
 import { precosOferta, seloOferta } from "@/lib/oferta";
 import { travaCredito } from "@/lib/trava-credito";
+import { travaVistoriaIpva, travaCarroTrocado, carroApresentado, travaCidade } from "@/lib/trava-afirmacoes";
+import { situacaoLoja, travaConviteHoje, faixaDoDia, lerHorario } from "@/lib/horario-loja";
+import { diaConfirmado } from "@/lib/visita-confirmada";
+import { midiaAfirmadaNoPassado } from "@/lib/midia-citada";
 import { propostaDoCliente } from "@/lib/proposta-cliente";
 import { randomUUID } from "crypto";
 import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, parseGeminiJsonOuTexto, GEMINI_MODEL, GEMINI_FALLBACK_MODEL } from "@/lib/gemini";
@@ -361,6 +365,8 @@ interface BuildPromptParams {
   diaSemanaAtual?: string;
   /** Data de hoje + feriados nacionais dos próximos dias (lib/feriados-br). */
   calendario?: { hoje: string; feriados: string[] };
+  /** Loja abre hoje? Calculado no código (lib/horario-loja). */
+  situacaoLoja?: string;
   modoRepasse?: boolean | null;
   enderecoConviteAtivo?: boolean | null;
   agenteAutonomo?: boolean | null;
@@ -400,6 +406,22 @@ export const AGENTE_RESPONSE_SCHEMA: ResponseSchema = {
 /** Lê a saída do agente: JSON → JSON embrulhado → texto puro (`_textoPuro`). */
 export function lerRespostaAgente(text: string): any {
   return parseGeminiJsonOuTexto(text, "resposta");
+}
+
+/**
+ * `instrucao_pendente` guarda DUAS coisas: a pergunta que ainda espera o gerente
+ * e o que o gerente respondeu ("Gerente: ..."). Tudo entrava como "INSTRUÇÃO DO
+ * GERENTE", e "Cliente perguntou se tem cautelar" virava "já está realizada e em
+ * ordem!" no turno seguinte (Carmatti c232d40e, 29/11).
+ */
+export function blocoInstrucao(instrucao: string | null | undefined): string {
+  const t = instrucao?.trim();
+  if (!t) return "";
+  // Registro interno, não é dúvida do cliente nem resposta (na "GUARDA" o carro ESTÁ disponível).
+  if (/^(?:🚨\s*GUARDA|Gerente (?:assumiu|iniciou)|Possível robô)/u.test(t)) return "";
+  if (/^Gerente:/i.test(t)) return `✅ INSTRUÇÃO DO GERENTE (use esta informação para responder ao cliente agora): ${t}`;
+  return `⏳ PENDÊNCIA INTERNA, AINDA SEM RESPOSTA: ${t}
+Isto é o que a loja ainda vai responder, NÃO é a resposta. ⛔ Não afirme nada sobre esse assunto como se já soubesse. Se o cliente cobrar, diga que ainda está confirmando.`;
 }
 
 export function buildSystemInstruction(p: BuildPromptParams): string {
@@ -751,11 +773,12 @@ ${p.enderecoGaragem ? `ENDEREÇO DA LOJA: ${p.enderecoGaragem}${p.enderecoComple
 ${p.cidadeGaragem ? `CIDADE DA LOJA: ${p.cidadeGaragem}` : ""}
 ${p.telefoneLojaDisplay ? `TELEFONE DA LOJA: ${p.telefoneLojaDisplay} — quando o cliente pedir para ligar ou perguntar o telefone, informe este número.` : ""}
 ${p.horarioFuncionamento ? `HOJE É ${p.diaSemanaAtual?.toUpperCase()}.\nHORÁRIO DE FUNCIONAMENTO: ${p.horarioFuncionamento}\n⚠️ REGRA DE AGENDAMENTO: o horário acima pode ter partes diferentes por dia (ex: um horário de Seg a Sex, outro no Sábado). Use SEMPRE a parte que corresponde ao dia informado em "HOJE É" quando falar de "hoje" — nunca misture com o horário de outro dia. NUNCA confirme visita em dia ou horário fora do expediente. Se o cliente propuser um horário fora do expediente (ex: domingo quando a loja não abre, ou 20h quando fecha às 18h), informe gentilmente e sugira o horário disponível mais próximo.` : ""}
+${p.situacaoLoja ?? ""}
 ${p.calendario ? `DATA DE HOJE: ${p.calendario.hoje}.${p.calendario.feriados.length ? `\nFERIADOS NACIONAIS PRÓXIMOS: ${p.calendario.feriados.join("; ")}.\n⚠️ REGRA DE FERIADO: em feriado a loja NÃO abre, a menos que as instruções da loja digam que abre. Antes de dizer que a loja abre num dia ou de combinar visita, confira se o dia cai num feriado da lista. Se cair, avise que é feriado e sugira o dia útil seguinte. NUNCA confirme visita em feriado.` : ""}` : ""}
 ESTOQUE ESTRUTURADO:
 ${p.context}
 
-${p.instrucaoPendente ? `✅ INSTRUÇÃO DO GERENTE (use esta informação para responder ao cliente agora): ${p.instrucaoPendente}` : ""}
+${blocoInstrucao(p.instrucaoPendente)}
 
 ${p.clientePediuFoto ? "❌ FOTO: Não há foto disponível para esse veículo. Responda ao cliente: 'Esse ainda não tem foto disponível, mas posso te passar mais detalhes.' E use precisa_instrucao com: 'Cliente pediu foto do veículo mas não há foto cadastrada no sistema.'" : ""}
 ${p.clientePediuVideo ? "❌ VÍDEO: Não há vídeo disponível para esse veículo. Responda ao cliente: 'Esse não tem vídeo disponível no momento.' E use precisa_instrucao com: 'Cliente pediu vídeo do veículo mas não há vídeo cadastrado no sistema.'" : ""}
@@ -881,7 +904,12 @@ function formatVehicleCard(v: Vehicle, selo: string): string {
     (v as any).estado_pneus && `Pneus: ${(v as any).estado_pneus}`,
     (v as any).segundo_dono !== undefined &&
       `Segundo dono: ${(v as any).segundo_dono ? "Sim" : "Não"}`,
-    (v as any).vistoria_cautelar && `Vistoria cautelar: realizada`,
+    // Campo vazio não é laudo: sem esta linha o modelo respondia "em ordem" (Carmatti 29-30/11).
+    (v as any).vistoria_cautelar
+      ? `Vistoria cautelar: realizada`
+      : `Vistoria cautelar/laudo: NÃO INFORMADO (não afirme que tem, nem que está em ordem; se perguntarem, precisa_instrucao)`,
+    Number((v as any).ipva_valor) > 0 &&
+      `Valor do IPVA: R$ ${Number((v as any).ipva_valor).toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (é o VALOR anual; não diz se está pago)`,
     (v as any).final_placa && `Final da placa: ${(v as any).final_placa}`,
   ]
     .filter(Boolean)
@@ -913,7 +941,9 @@ function formatVehicleCard(v: Vehicle, selo: string): string {
     hist.historico_manutencao
       ? `Manutenção: ${hist.historico_manutencao}`
       : `Manutenção: sem registro no sistema`,
-    hist.observacoes_vistoria && `Vistoria: ${hist.observacoes_vistoria}`,
+    // Anotação do pátio sobre o estado. O rótulo "Vistoria:" fazia "SEM DETALHES"
+    // virar "vistoria cautelar em ordem".
+    hist.observacoes_vistoria && `Estado anotado pela loja (NÃO é laudo cautelar): ${hist.observacoes_vistoria}`,
   ].filter(Boolean);
   const historico = historicoPartes.length > 0
     ? `  📋 Histórico: ${historicoPartes.join(" | ")}\n`
@@ -934,7 +964,7 @@ function formatVehicleCard(v: Vehicle, selo: string): string {
 // para impedir que ele afirme "não temos X" quando X existe mas a busca não trouxe.
 //
 // Custo: ~60 chars por carro. Estoque de 100 carros = ~6KB. Cabe folgado no prompt.
-async function buildInventoryIndex(tenantUserId: string): Promise<string> {
+export async function buildInventoryIndex(tenantUserId: string): Promise<string> {
   // ⚠️ `preco_sugerido`, NUNCA `preco` — essa coluna não existe. Até 10/08 o
   // select pedia `preco` e o Postgres devolvia 42703; como o `error` era
   // descartado, `data` vinha null e a função retornava "" em TODA mensagem.
@@ -998,7 +1028,7 @@ async function buildInventoryIndex(tenantUserId: string): Promise<string> {
 
 // Monta o contexto de estoque com separação clara entre veículo em foco e alternativas.
 // Isso impede que o Gemini "decida" trocar de carro por conta própria ao ver outras opções.
-function buildStockContext(topVeiculos: Vehicle[], veiculoPrincipal: Vehicle | null, selo: string): string {
+export function buildStockContext(topVeiculos: Vehicle[], veiculoPrincipal: Vehicle | null, selo: string): string {
   // Se topVeiculos está vazio mas temos um carro em foco, usa o principal para não perder contexto.
   const veiculos = topVeiculos.length === 0 && veiculoPrincipal ? [veiculoPrincipal] : topVeiculos;
 
@@ -1086,7 +1116,7 @@ function cortarHistorico(msgs: MsgHist[], max: number): MsgHist[] {
   return [...msgs.slice(0, 2), ...msgs.slice(-(max - 2))];
 }
 
-function fixHistoryLoops(historico: any[], context: string): any[] {
+export function fixHistoryLoops(historico: any[], context: string): any[] {
   const LOOP_PATTERNS = [
     /vou verificar o pre[çc]o/i,
     /vou checar o pre[çc]o/i,
@@ -3201,11 +3231,15 @@ Responda apenas com o JSON, sem markdown.`;
   // ninguém responder (APROVE 31/10: Tracker na troca por T-Cross, 5 dias no vácuo).
   // 1) Negação do defeito não é defeito: tira antes de procurar gatilho.
   const textoDefeito = textoClientePosvenda
-    .replace(/\b(sem|nenhum|zero|n[ãa]o\s+tem|n[ãa]o\s+tem\s+nenhum|nunca\s+teve|nunca\s+deu)\s+(nenhum\s+)?defeitos?/g, " ")
+    // "sem qualquer defeito" (Carmatti 65e6beab, 29/11, Yaris oferecido na troca).
+    .replace(/\b(sem|nenhum|zero|n[ãa]o\s+tem|n[ãa]o\s+tem\s+nenhum|nunca\s+teve|nunca\s+deu)\s+((?:nenhum|nem\s+um|qualquer|um|s[óo]|algum)\s+)*(?:tipo\s+de\s+)?defeitos?/g, " ")
     .replace(/\b(nunca|n[ãa]o)\s+(me\s+)?deu\s+(nenhum\s+)?problemas?/g, " ")
     // "não liga"/"não pega" são prefixo de "não ligar"/"não pegar" ("mandar
     // mensagem, não ligar"): só valem como palavra inteira.
     .replace(/n[ãa]o\s+(liga|pega)(?=[a-zà-ú])/g, " ")
+    // "mas não pega outro carro no negócio?", "vc não pega só p quitar": troca, não defeito.
+    .replace(/\b(?:voc[êe]s?|vcs?)\s+n[ãa]o\s+pega\b/g, " ")
+    .replace(/n[ãa]o\s+pega(?=\s+(?:outro|um\s+carro|meu|minha|carro|moto|na\s+troca|no\s+neg[óo]cio))/g, " ")
     // Defeito do CELULAR do cliente não é do carro: "não dá pra ver no anúncio
     // que o celular quebrou a tela" virou pós-venda e a IA saiu da conversa
     // (Bonitão 19/11, lead do Sentra que só perguntava a cidade).
@@ -3227,7 +3261,7 @@ Responda apenas com o JSON, sem markdown.`;
   const descreveCarro =
     /\b(quil[ôo]metros?|km|rodad[oa]s?|revis(ão|ao|ões|oes)|revisad[oa]|[úu]nico\s+dono|dono|ipva|chave\s+reserva|manual\s+e\s+chave)\b/.test(textoClientePosvenda);
   const falaDoCarroDeTroca =
-    /\b(em|na|de|pra|para)\s+troca\b|\btrocar\b|\bvend(endo|er)\b|\bvendo\s+(o|a|meu|minha)\b|\bavalia(r|[çc][ãa]o)\b|\bempr[ée]stimo\b/.test(textoClientePosvenda);
+    /\b(em|na|de|pra|para)\s+troca\b|\btrocar\b|\b(voc[êe]s?|vcs?)\s+(pega[mr]?|aceita[mr]?|compra[mr]?|avalia[mr]?)\s+(um|uma|o\s+meu|a\s+minha|meu|minha|carro)\b|\bquanto\s+(voc[êe]s?|vcs?)?\s*(paga[mr]?|d[áã]o?|avalia[mr]?)\s+(se|n[oa]|por|pel[oa]|em)\b(?![^.?!]*(consert|mec[âa]nic|oficina|pe[çc]a))|\bpega[mr]?\s+(carro|meu|minha)\b|\bvend(endo|er)\b|\bvendo\s+(o|a|meu|minha)\b|\bavalia(r|[çc][ãa]o)\b|\bempr[ée]stimo\b/.test(textoClientePosvenda);
   // 3) A conversa recente é sobre o carro de troca do cliente: a mensagem solta
   // não diz isso, mas o agente acabou de pedir fotos "do seu HB20" pra avaliar.
   const recenteConversa = historico.slice(-4)
@@ -4431,6 +4465,8 @@ Responda apenas com o JSON, sem markdown.`;
   const cidadeDita = perguntouCidade ? cidadeNaResposta(mensagemClientePura, phone) : null;
   const notaCidade = !cidadeDita ? "" : cidadeDita.forte
     ? `\n[SISTEMA: "${cidadeDita.nome}" é um MUNICÍPIO de ${cidadeDita.uf}, mesmo estado do telefone do cliente. É a CIDADE dele, não o nome. NÃO pergunte a cidade de novo; se ainda não sabe o nome, pergunte só o nome. Use nome_cliente_extraido = null.]`
+    : cidadeDita.nomeAntes
+    ? `\n[SISTEMA: o cliente respondeu nome e cidade: "${cidadeDita.nomeAntes}" é o NOME dele e "${cidadeDita.nome}" (${cidadeDita.uf}) é a CIDADE. Ele NÃO perguntou de laudo nem de vistoria. Cumprimente pelo nome e siga; não pergunte nome nem cidade de novo.]`
     : `\n[SISTEMA: "${cidadeDita.nome}" também é nome de município (${cidadeDita.uf}). Você perguntou nome e cidade: a menos que seja claramente nome de pessoa, trate como a CIDADE e pergunte só o nome.]`;
   // Rajada consolidada (passo 4c): o cliente mandou várias mensagens seguidas
   // e o modelo tendia a responder só a última. Caso real (APROVE, 29/11):
@@ -4451,6 +4487,8 @@ Responda apenas com o JSON, sem markdown.`;
     weekday: "long",
     timeZone: "America/Sao_Paulo",
   });
+
+  const situacaoDaLoja = situacaoLoja(garageConfig?.horario_funcionamento);
 
   try {
     const systemInstruction = buildSystemInstruction({
@@ -4476,6 +4514,7 @@ Responda apenas com o JSON, sem markdown.`;
       horarioFuncionamento: garageConfig?.horario_funcionamento,
       diaSemanaAtual,
       calendario: calendarioDoAgente(),
+      situacaoLoja: situacaoDaLoja.texto,
       modoRepasse: garageConfig?.modo_repasse,
       enderecoConviteAtivo: garageConfig?.endereco_convite_ativo,
       agenteAutonomo: garageConfig?.agente_autonomo,
@@ -4636,6 +4675,97 @@ Responda apenas com o JSON, sem markdown.`;
           aiResponse = trava.resposta;
           const jaTem = typeof parsed.precisa_instrucao === "string" && parsed.precisa_instrucao.trim() && parsed.precisa_instrucao.toLowerCase() !== "null";
           parsed.precisa_instrucao = jaTem ? `${parsed.precisa_instrucao} · ${trava.instrucao}` : trava.instrucao;
+        }
+
+        // Afirmações sem base (lib/trava-afirmacoes, lib/horario-loja). Roda antes
+        // do foco e da agenda, que leem aiResponse.
+        try {
+          const juntaInstrucao = (nova: string) => {
+            const jaTem = typeof parsed.precisa_instrucao === "string" && parsed.precisa_instrucao.trim() && parsed.precisa_instrucao.toLowerCase() !== "null";
+            parsed.precisa_instrucao = jaTem ? `${parsed.precisa_instrucao} · ${nova}` : nova;
+          };
+          const falas = historico.map((h: any) => ({ role: h?.role, texto: semBlocosDeContexto(String(h?.parts?.[0]?.text ?? "")) }));
+          const [estoqueTrava, humanas] = await Promise.all([
+            /\d/.test(aiResponse)
+              ? supabaseAdmin.from("veiculos")
+                  .select("id, marca, modelo, ano, ano_modelo, preco_sugerido, preco_de, quilometragem_estimada, cambio")
+                  .eq("user_id", tenantUserId).eq("status_venda", "DISPONIVEL").then((r) => r.data ?? [])
+              : Promise.resolve([] as any[]),
+            lead
+              ? supabaseAdmin.from("mensagens").select("content").eq("lead_id", lead.id).eq("enviado_por_humano", true)
+                  .order("created_at", { ascending: false }).limit(20).then((r) => (r.data ?? []).map((m: any) => String(m.content ?? "")))
+              : Promise.resolve([] as string[]),
+          ]);
+
+          // 1. Carro trocado: preço/ano/km têm que ser do modelo citado.
+          const trocado = travaCarroTrocado({
+            resposta: aiResponse, estoque: estoqueTrava,
+            falasExternas: [userMessage, ...historico.filter((h: any) => h?.role === "user").map((h: any) => String(h?.parts?.[0]?.text ?? "")), ...humanas],
+            focoId: typeof parsed.veiculo_id_foco === "string" ? parsed.veiculo_id_foco : null,
+          });
+          if (trocado) {
+            console.warn(`🛑 [Carro trocado] ${phone} — ${trocado.motivo}`);
+            aiResponse = trocado.resposta;
+          }
+          // 2. Foco = o carro que a resposta apresenta (modelo + preço de um carro só).
+          const apresentado = carroApresentado(aiResponse, estoqueTrava);
+          if (apresentado && apresentado !== parsed.veiculo_id_foco) {
+            console.warn(`🎯 [Foco] ${phone} — modelo disse ${parsed.veiculo_id_foco}, resposta apresenta ${apresentado}`);
+            parsed.veiculo_id_foco = apresentado;
+          }
+
+          // 3. Vistoria/cautelar e IPVA só com dado da loja.
+          const focoTrava: any = topVeiculos.find((v) => v.id === parsed.veiculo_id_foco) ??
+            (veiculoPrincipal?.id === parsed.veiculo_id_foco || !parsed.veiculo_id_foco ? veiculoPrincipal : null);
+          const semBase = travaVistoriaIpva({
+            resposta: aiResponse,
+            fatos: {
+              vistoria_cautelar: focoTrava?.vistoria_cautelar, observacoes_vistoria: focoTrava?.observacoes_vistoria,
+              textosDaLoja: [
+                focoTrava?.transcricao_vendedor, focoTrava?.historico_manutencao, focoTrava?.procedencia, (focoTrava?.opcionais ?? []).join(". "),
+                garageConfig?.instrucoes_adicionais, garageConfig?.oferta_especial,
+                /^Gerente:/i.test(String((lead as any)?.instrucao_pendente ?? "")) ? (lead as any).instrucao_pendente : null,
+                ...falas.filter((f) => /^\[Nota interna/.test(f.texto)).map((f) => f.texto),
+                ...humanas,
+              ].filter((t): t is string => typeof t === "string" && !!t.trim()),
+            },
+            clienteAgora: mensagemClientePura,
+            assunto: [...falas.slice(-4).map((f) => f.texto), mensagemClientePura],
+          });
+          if (semBase) {
+            console.warn(`🛑 [Sem base: ${semBase.motivo}] ${phone} — "${aiResponse.slice(0, 120)}"`);
+            aiResponse = semBase.resposta;
+            if (semBase.instrucao) juntaInstrucao(semBase.instrucao);
+          }
+
+          // 4. Convite pra hoje com a loja fechada.
+          const convite = travaConviteHoje(aiResponse, situacaoDaLoja);
+          if (convite) {
+            console.warn(`🛑 [Loja fechada] ${phone} — "${aiResponse.slice(0, 120)}"`);
+            aiResponse = convite;
+          }
+
+          // 5. Agente não é da cidade do cliente; cidade não é nome.
+          const semCidade = travaCidade(aiResponse, cidadeDita?.forte ? cidadeDita.nome : null);
+          if (semCidade) {
+            console.warn(`🏙️ [Cidade] ${phone} — "${aiResponse.slice(0, 120)}"`);
+            aiResponse = semCidade;
+          }
+
+          // 6. "o vídeo que te mandei" sem envio registrado.
+          const passado = midiaAfirmadaNoPassado(aiResponse);
+          if (lead && ((passado.video && !videoEnviado) || (passado.foto && !fotoEnviada))) {
+            const { data: enviadas } = await supabaseAdmin.from("mensagens").select("media_tipo")
+              .eq("lead_id", lead.id).eq("remetente", "agente").in("media_tipo", ["foto", "video"]).limit(200);
+            const tem = (t: string) => (enviadas ?? []).some((m: any) => m.media_tipo === t);
+            const faltou = passado.video && !videoEnviado && !tem("video") ? "o vídeo" : passado.foto && !fotoEnviada && !tem("foto") ? "as fotos" : null;
+            if (faltou) {
+              console.warn(`🛑 [Mídia não enviada] ${phone} — "${aiResponse.slice(0, 120)}"`);
+              aiResponse = `Quer que eu te mande ${faltou}?`;
+            }
+          }
+        } catch (e) {
+          console.warn("⚠️ [travas] falharam (resposta original mantida):", String(e).slice(0, 160));
         }
 
         // ── SHADOW MODE (Fase 2) — mede, NÃO executa ─────────────────────────
@@ -5358,6 +5488,20 @@ Retorne JSON estrito:
               generationConfig: { responseMimeType: "application/json" },
             });
             const parsed = JSON.parse(parseResult.response.text());
+            // Só entra na agenda o dia que o CLIENTE confirmou (lib/visita-confirmada),
+            // e só se a loja abre nesse dia.
+            const diaOk = diaConfirmado({
+              cliente: mensagemClientePura, ultimaDoAgente: ultimaMsgAgenteSozinha,
+              clienteAntes: historico.filter((h: any) => h?.role === "user").map((h: any) => semBlocosDeContexto(String(h?.parts?.[0]?.text ?? ""))),
+            });
+            const semanaLoja = lerHorario(garageConfig?.horario_funcionamento);
+            const diaSP = parsed.data_hora && !isNaN(new Date(parsed.data_hora).getTime())
+              ? new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" }).format(new Date(parsed.data_hora)) : null;
+            const diaFechado = !!diaOk && !!semanaLoja && !faixaDoDia(semanaLoja, new Date(`${diaOk}T15:00:00Z`)).faixa;
+            if (parsed.data_hora && (!diaOk || diaSP !== diaOk || diaFechado)) {
+              console.log(`📅 [Auto-agenda] sem dia confirmado pelo cliente (modelo: ${parsed.data_hora}, confirmado: ${diaOk ?? "nenhum"}${diaFechado ? ", loja fechada" : ""}) — não agenda`);
+              parsed.data_hora = null;
+            }
             if (parsed.data_hora) {
               const candidateDate = new Date(parsed.data_hora);
               // GUARDA: rejeita data inválida ou no passado

@@ -30,6 +30,7 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { mandouPorEngano } from "@/lib/mensagem-engano";
+import { midiaAfirmada } from "@/lib/midia-citada";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { sendMetaMessage, dentroJanela24h } from "@/lib/meta";
 import { sendAvisaMessage } from "@/lib/avisa";
@@ -775,6 +776,22 @@ export async function GET(req: NextRequest) {
           .eq("id", lead.id);
         enviados++;
         continue;
+      }
+
+      // ── 9b-2. "o vídeo que te mandei" só com envio registrado ───────────────
+      // O histórico do prompt é só texto e 5 mensagens: o modelo não sabe o que
+      // foi enviado (APROVE aab31025, 29/11: ofereceu o vídeo, não mandou, e o
+      // follow-up perguntou dele).
+      const citada = midiaAfirmada(mensagem);
+      if (citada.foto || citada.video) {
+        const { data: midias } = await supabaseAdmin
+          .from("mensagens").select("media_tipo")
+          .eq("lead_id", lead.id).eq("remetente", "agente").in("media_tipo", ["foto", "video"]).limit(200);
+        const tem = (t: string) => (midias ?? []).some((m: any) => m.media_tipo === t);
+        if ((citada.video && !tem("video")) || (citada.foto && !tem("foto"))) {
+          console.warn(`🛑 [follow-up] ${lead.wa_id} — mídia não enviada citada: "${mensagem.slice(0, 100)}"`);
+          mensagem = `Ficou alguma dúvida sobre o ${carro}? Se quiser, te mando ${citada.video ? "o vídeo" : "as fotos"}.`;
+        }
       }
 
       // ── 9c. Dupla checagem ANTES de enviar — protege contra race & bug do upsert ──

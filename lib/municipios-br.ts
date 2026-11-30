@@ -50,6 +50,8 @@ export type CidadeAchada = {
   uf: string;          // UF mais provável (a do DDD, se o município existir lá)
   /** Nome composto E no mesmo estado do DDD: é cidade, não nome de pessoa. */
   forte: boolean;
+  /** "Laude são Paulo": o que veio antes da cidade, provável nome do cliente. */
+  nomeAntes?: string;
 };
 
 /**
@@ -67,7 +69,7 @@ export function cidadeNaResposta(texto: string, phone?: string | null): CidadeAc
     .replace(new RegExp(`( (${UFS}))$`), "")
     .trim();
   const achado = INDICE.get(t);
-  if (!achado) return null;
+  if (!achado) return nomeECidade(t, texto, phone);
   const ufDdd = ufDoTelefone(phone);
   const mesmaUf = !!ufDdd && achado.ufs.includes(ufDdd);
   return {
@@ -75,4 +77,31 @@ export function cidadeNaResposta(texto: string, phone?: string | null): CidadeAc
     uf: mesmaUf ? ufDdd! : achado.ufs[0],
     forte: mesmaUf && t.includes(" "),
   };
+}
+
+// Palavra que não é nome de gente: "quero sim Mirassol", "laudo são paulo".
+const NAO_NOME = /\b(?:quero|tem|sim|nao|ok|bom|boa|dia|tarde|noite|carro|valor|preco|foto|fotos|video|laudo|vistoria|cautelar|troca|financia\w*|onde|qual|quanto|loja|fica|em|perto|regiao|moro|aqui|obrigad\w+|interesse)\b/;
+
+/**
+ * "Laude são Paulo" / "Carla de Mirassol": 1-2 palavras de nome + município no
+ * fim. Cidade de uma palavra só exige o "de" — "Marcos Sales" é sobrenome.
+ */
+function nomeECidade(t: string, texto: string, phone?: string | null): CidadeAchada | null {
+  const ws = t.split(" ");
+  if (ws.length < 2 || ws.length > 6) return null;
+  for (let i = 1; i <= Math.min(2, ws.length - 1); i++) {
+    const resto = ws.slice(i);
+    const comDe = /^(?:de|da|do)$/.test(resto[0]);
+    const cidade = (comDe ? resto.slice(1) : resto).join(" ");
+    if (!comDe && !cidade.includes(" ")) continue;
+    const achado = INDICE.get(cidade);
+    const nome = ws.slice(0, i).join(" ");
+    if (!achado || NAO_NOME.test(nome)) continue;
+    const ufDdd = ufDoTelefone(phone);
+    // Só vale no estado do telefone (ou São Paulo): "Roberto do Carmo" é sobrenome, não Carmo/RJ.
+    if (!(ufDdd && achado.ufs.includes(ufDdd)) && cidade !== "sao paulo") continue;
+    const original = texto.trim().split(/\s+/).slice(0, i).join(" ");
+    return { nome: achado.nome, uf: ufDdd && achado.ufs.includes(ufDdd) ? ufDdd : achado.ufs[0], forte: false, nomeAntes: original };
+  }
+  return null;
 }

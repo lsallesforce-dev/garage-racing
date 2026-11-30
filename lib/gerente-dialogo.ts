@@ -20,6 +20,7 @@
 // Mensagem que não é sobre cliente nenhum ("oi", "bom dia") segue o caminho antigo.
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
+import { midiaAfirmada } from "@/lib/midia-citada";
 import { geminiFlashSales, parseGeminiJson, JSON_ESTRITO } from "@/lib/gemini";
 import { getGerenteFoco, setGerenteFoco, invalidateHistory } from "@/lib/redis";
 import { dentroJanela24h } from "@/lib/meta";
@@ -92,6 +93,8 @@ REGRAS da mensagem_cliente:
 - "reprovado": diga com delicadeza que o financiamento não foi aprovado nessas condições; só cite alternativa (entrada maior, outra pessoa na ficha) se o gerente citou.
 - "aprovado": dê a notícia e repita as condições exatamente como ele escreveu, se ele escreveu.
 - "adiado": diga que o especialista está finalizando a análise e retorna${" "}(cite o prazo se ele deu). Não diga que ele "não teve tempo".
+- Se o gerente está PERGUNTANDO algo ("Tem vídeo?", "ele vem hoje?"), não é recado pro cliente: "intencao": "outro" e mensagem_cliente null.
+- NUNCA diga que está enviando, segue ou já foi foto/vídeo/documento: você só manda texto.
 - Não cite o nome do gerente, não diga que é uma IA.`;
   try {
     const r = await geminiFlashSales.generateContent({
@@ -184,6 +187,15 @@ export async function tratarMensagemDoGerente(p: {
   // Avisa o cliente, quando há o que dizer e o canal deixa.
   let avisouCliente = false;
   let motivoNaoAvisou = "";
+  // Este caminho só manda texto: "Segue o vídeo" sem anexo é mentira (APROVE, 29/11).
+  if (leitura.mensagem_cliente) {
+    const m = midiaAfirmada(leitura.mensagem_cliente);
+    if (m.foto || m.video) {
+      console.warn(`🛑 [gerente-dialogo] recado prometia mídia sem anexo, não enviado: "${leitura.mensagem_cliente.slice(0, 100)}"`);
+      leitura.mensagem_cliente = null;
+      motivoNaoAvisou = "o recado falava em mandar foto/vídeo e por aqui eu só mando texto";
+    }
+  }
   if (leitura.mensagem_cliente && leitura.intencao !== "ja_passou") {
     const podeTextoLivre = p.useAvisa || (await dentroJanela24h(c.id));
     if (podeTextoLivre) {
