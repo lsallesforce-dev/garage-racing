@@ -1576,6 +1576,12 @@ export default function VendasPage() {
   const [itensGeral,   setItensGeral]   = useState<ItemGeral[]>([]);
   const [loading,        setLoading]        = useState(true);
   const [filtro,         setFiltro]         = useState<"todos" | "estoque" | "vendido">("todos");
+  // Filtros da lista (mesmos do Estoque Inteligente) — não mexem nos números do topo
+  const [filtroMarca,    setFiltroMarca]    = useState("");
+  const [filtroModelo,   setFiltroModelo]   = useState("");
+  const [filtroAno,      setFiltroAno]      = useState("");
+  const [filtroValorMin, setFiltroValorMin] = useState("");
+  const [filtroValorMax, setFiltroValorMax] = useState("");
   const [verRelatorios,  setVerRelatorios]  = useState(false);
   const [verGraficos,    setVerGraficos]    = useState(false);
   const [fechamentoDate, setFechamentoDate] = useState("");
@@ -1657,7 +1663,26 @@ export default function VendasPage() {
   const anoAtual = new Date().getFullYear().toString();
   const lucroAnual = mesesComDados.filter((m) => m.startsWith(anoAtual)).reduce((s, m) => s + calcLucroMes(m), 0);
 
-  const filtrados = filtro === "todos" ? veiculos : filtro === "estoque" ? estoque : vendidos;
+  const normalizar = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const anoDe   = (v: Veiculo) => String(v.ano_modelo || v.ano || "");
+  const valorDe = (v: Veiculo) => v.preco_venda_final ?? v.preco_sugerido ?? 0;
+  const marcasUnicas = [...new Set(veiculos.map((v) => v.marca).filter(Boolean))].sort();
+  const anosUnicos   = [...new Set(veiculos.map(anoDe).filter(Boolean))].sort((a, b) => b.localeCompare(a));
+  const termos       = normalizar(filtroModelo).split(/\s+/).filter(Boolean);
+  const temFiltro    = !!(filtroMarca || filtroModelo || filtroAno || filtroValorMin || filtroValorMax);
+
+  const filtrados = (filtro === "todos" ? veiculos : filtro === "estoque" ? estoque : vendidos).filter((v) => {
+    if (filtroMarca && v.marca !== filtroMarca) return false;
+    if (filtroAno && anoDe(v) !== filtroAno) return false;
+    if (filtroValorMin && valorDe(v) < Number(filtroValorMin)) return false;
+    if (filtroValorMax && valorDe(v) > Number(filtroValorMax)) return false;
+    const texto = normalizar([v.marca, v.modelo, v.versao, v.placa, v.placa?.replace(/\W/g, "")].filter(Boolean).join(" "));
+    return termos.every((t) => texto.includes(t));
+  });
+
+  const limparFiltros = () => {
+    setFiltroMarca(""); setFiltroModelo(""); setFiltroAno(""); setFiltroValorMin(""); setFiltroValorMax("");
+  };
 
   // Vendedor é redirecionado para /minhas-vendas (useEffect acima) — nunca renderiza o financeiro da loja
   if (isVendedor) return null;
@@ -1858,12 +1883,55 @@ export default function VendasPage() {
               </div>
             </div>
 
+            {/* Filtros */}
+            <div className="px-4 sm:px-6 py-3 grid grid-cols-2 md:grid-cols-4 gap-2 border-b border-gray-100">
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <label htmlFor="vendas-marca" className="text-[9px] font-black uppercase tracking-widest text-gray-400 px-1">Marca</label>
+                <select id="vendas-marca" value={filtroMarca} onChange={(e) => setFiltroMarca(e.target.value)} className="bg-gray-50 border border-gray-100 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-gray-700 placeholder-gray-300 focus:outline-none focus:border-red-300 focus:ring-1 focus:ring-red-100 transition-all">
+                  <option value="">Todas</option>
+                  {marcasUnicas.map((m) => <option key={m} value={m}>{m}</option>)}
+                </select>
+              </div>
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <label htmlFor="vendas-modelo" className="text-[9px] font-black uppercase tracking-widest text-gray-400 px-1">Modelo ou placa</label>
+                <input id="vendas-modelo" type="text" value={filtroModelo} onChange={(e) => setFiltroModelo(e.target.value)}
+                  placeholder="Ex: Onix, ABC1D23" className="bg-gray-50 border border-gray-100 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-gray-700 placeholder-gray-300 focus:outline-none focus:border-red-300 focus:ring-1 focus:ring-red-100 transition-all" />
+              </div>
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <label htmlFor="vendas-ano" className="text-[9px] font-black uppercase tracking-widest text-gray-400 px-1">Ano</label>
+                <select id="vendas-ano" value={filtroAno} onChange={(e) => setFiltroAno(e.target.value)} className="bg-gray-50 border border-gray-100 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-gray-700 placeholder-gray-300 focus:outline-none focus:border-red-300 focus:ring-1 focus:ring-red-100 transition-all">
+                  <option value="">Todos</option>
+                  {anosUnicos.map((a) => <option key={a} value={a}>{a}</option>)}
+                </select>
+              </div>
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <label htmlFor="vendas-valor-min" className="text-[9px] font-black uppercase tracking-widest text-gray-400 px-1">Valor (R$)</label>
+                <div className="flex gap-1.5">
+                  <input id="vendas-valor-min" type="number" value={filtroValorMin} onChange={(e) => setFiltroValorMin(e.target.value)}
+                    placeholder="Mín" className="w-1/2 bg-gray-50 border border-gray-100 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-gray-700 placeholder-gray-300 focus:outline-none focus:border-red-300 focus:ring-1 focus:ring-red-100 transition-all" />
+                  <input type="number" aria-label="Valor máximo" value={filtroValorMax} onChange={(e) => setFiltroValorMax(e.target.value)}
+                    placeholder="Máx" className="w-1/2 bg-gray-50 border border-gray-100 rounded-lg px-2.5 py-1.5 text-[11px] font-bold text-gray-700 placeholder-gray-300 focus:outline-none focus:border-red-300 focus:ring-1 focus:ring-red-100 transition-all" />
+                </div>
+              </div>
+            </div>
+            {temFiltro && (
+              <div className="flex items-center justify-between px-4 sm:px-6 py-2 border-b border-gray-100 bg-gray-50/50">
+                <span className="text-[10px] font-black uppercase tracking-widest text-gray-400">
+                  {filtrados.length} resultado{filtrados.length !== 1 ? "s" : ""}
+                </span>
+                <button onClick={limparFiltros}
+                  className="text-[10px] font-black uppercase tracking-widest text-red-500 hover:text-red-700 transition-colors flex items-center gap-1">
+                  <X size={11} /> Limpar filtros
+                </button>
+              </div>
+            )}
+
             {loading ? (
               <div className="flex justify-center py-16"><Loader2 size={22} className="animate-spin text-gray-300" /></div>
             ) : filtrados.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-16 text-gray-300">
                 <Car size={36} className="mb-3" />
-                <p className="text-sm font-bold">Nenhum veículo</p>
+                <p className="text-sm font-bold">{temFiltro ? "Nenhum veículo encontrado com esses filtros." : "Nenhum veículo"}</p>
               </div>
             ) : (
               <div className="divide-y divide-gray-50">
