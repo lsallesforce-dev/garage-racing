@@ -10,7 +10,7 @@ import { situacaoLoja, faixaDoDia, lerHorario } from "@/lib/horario-loja";
 import { diaConfirmado } from "@/lib/visita-confirmada";
 import { propostaDoCliente } from "@/lib/proposta-cliente";
 import { randomUUID } from "crypto";
-import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, parseGeminiJsonOuTexto, GEMINI_MODEL, GEMINI_FALLBACK_MODEL } from "@/lib/gemini";
+import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, parseGeminiJsonOuTexto, GEMINI_MODEL, GEMINI_FALLBACK_MODEL, thinkingDoAgente } from "@/lib/gemini";
 import { SchemaType, type ResponseSchema } from "@google/generative-ai";
 import { mandouPorEngano, RESPOSTA_ENGANO } from "@/lib/mensagem-engano";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -4546,7 +4546,7 @@ Responda apenas com o JSON, sem markdown.`;
     const chatRequest = {
       contents: [...historicoCorigido, { role: "user", parts: partsToGenerate }],
       systemInstruction,
-      generationConfig: { responseMimeType: "application/json", responseSchema: AGENTE_RESPONSE_SCHEMA },
+      generationConfig: { responseMimeType: "application/json", responseSchema: AGENTE_RESPONSE_SCHEMA, ...thinkingDoAgente() },
     };
 
     // Circuit breaker: se Gemini acumulou falhas recentes, responde imediatamente

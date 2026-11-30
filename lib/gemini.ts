@@ -16,6 +16,15 @@ export const GEMINI_MODEL = "gemini-3.5-flash-lite";
 export const GEMINI_FALLBACK_MODEL = "gemini-3.1-flash-lite";
 
 /**
+ * Nível de raciocínio SÓ da resposta principal do agente B2C (process-whatsapp).
+ * null = padrão do modelo. Para ligar/reverter, troque só esta linha.
+ */
+export const AGENTE_THINKING_LEVEL: "minimal" | "low" | "medium" | "high" | null = null;
+/** Pedaço do generationConfig do agente (vazio quando desligado). */
+export const thinkingDoAgente = (nivel: typeof AGENTE_THINKING_LEVEL = AGENTE_THINKING_LEVEL): Record<string, unknown> =>
+  nivel ? { thinkingConfig: { thinkingLevel: nivel } } : {};
+
+/**
  * Trava contra o HTTP 400 "Requests ending with a model turn are not supported".
  * Se o `contents` de uma requisição terminar em turno "model" (ex.: correção
  * sintética anexada ao fim do histórico), acrescenta um turno "user" neutro.
