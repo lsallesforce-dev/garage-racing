@@ -64,6 +64,36 @@ function contatoDoLead(l: { wa_id: string; canal?: string | null; ig_username?: 
   return l.wa_id;
 }
 
+// Canal da conversa. Lead sem canal (ou com outro valor) é WhatsApp.
+type Canal = "whatsapp" | "instagram" | "facebook";
+function canalDoLead(l: { canal?: string | null }): Canal {
+  if (l.canal === "instagram") return "instagram";
+  if (l.canal === "facebook") return "facebook";
+  return "whatsapp";
+}
+const CANAL_NOME: Record<Canal, string> = { whatsapp: "WhatsApp", instagram: "Instagram", facebook: "Messenger" };
+
+// Selo pequeno do canal (mesmas cores dos botões de abrir conversa no cabeçalho).
+function SeloCanal({ canal }: { canal: Canal }) {
+  if (canal === "instagram") {
+    return <span title="Instagram" className="inline-flex items-center justify-center min-w-[18px] h-[16px] px-1 rounded-md bg-pink-500 text-white text-[7px] font-black leading-none flex-shrink-0">IG</span>;
+  }
+  if (canal === "facebook") {
+    return <span title="Messenger" className="inline-flex items-center justify-center min-w-[18px] h-[16px] px-1 rounded-md bg-blue-600 text-white text-[7px] font-black leading-none flex-shrink-0">FB</span>;
+  }
+  return <span title="WhatsApp" className="inline-flex items-center justify-center w-[16px] h-[16px] rounded-md bg-green-500 text-white flex-shrink-0"><Phone size={9} /></span>;
+}
+
+// Prazo de resposta da Meta para Instagram/Messenger: 24h livres; 7 dias no máximo.
+const HORA_MS = 3600_000;
+function prazoMeta(ultimaDoCliente: string | null, agora: number): { horas: number; faixa: "ok" | "aviso" | "bloqueado" } | null {
+  if (!ultimaDoCliente) return null; // sem mensagem do cliente: não bloqueia, o servidor decide
+  const horas = (agora - new Date(ultimaDoCliente).getTime()) / HORA_MS;
+  if (horas <= 24) return { horas, faixa: "ok" };
+  if (horas <= 168) return { horas, faixa: "aviso" };
+  return { horas, faixa: "bloqueado" };
+}
+
 // De onde o lead veio (campo `origem`) — mapa único em lib/origens.ts, o mesmo
 // usado pelo dashboard e pela página /origem-leads.
 
@@ -124,6 +154,13 @@ function CentralChatInner() {
   }, [imagemAmpliada]);
   const [busca, setBusca] = useState("");
   const [filtro, setFiltro] = useState<Filtro>("Todos");
+  // Filtro por canal (server-side, junto com o de status). "Todos" = sem filtro.
+  const [canalFiltro, setCanalFiltro] = useState<"Todos" | Canal>("Todos");
+  const [agora, setAgora] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setAgora(Date.now()), 60_000);
+    return () => clearInterval(t);
+  }, []);
   const [paginaLeads, setPaginaLeads] = useState(0);
   const [totalLeads, setTotalLeads] = useState(0);
   const [carregandoMais, setCarregandoMais] = useState(false);
@@ -227,6 +264,11 @@ function CentralChatInner() {
       query = query.eq("status", filtro);
     }
 
+    // Filtro de canal: lead sem canal (nulo) conta como WhatsApp.
+    if (canalFiltro === "instagram") query = query.eq("canal", "instagram");
+    else if (canalFiltro === "facebook") query = query.eq("canal", "facebook");
+    else if (canalFiltro === "whatsapp") query = query.or("canal.is.null,canal.not.in.(instagram,facebook)");
+
     const { data: leadsData, count } = await query
       .order("updated_at", { ascending: false })
       .range(pagina * PAGE_SIZE, (pagina + 1) * PAGE_SIZE - 1);
@@ -261,7 +303,7 @@ function CentralChatInner() {
 
     setLeads(prev => acumular ? [...prev, ...novos] : novos);
     setPaginaLeads(pagina);
-  }, [effectiveUserId, isVendedor, meuVendedorId, vendedorResolvido, filtro, ocultaAte, mostrarAntigos]);
+  }, [effectiveUserId, isVendedor, meuVendedorId, vendedorResolvido, filtro, canalFiltro, ocultaAte, mostrarAntigos]);
 
   const carregarMais = async () => {
     setCarregandoMais(true);
@@ -452,8 +494,16 @@ function CentralChatInner() {
     setMensagens([]);
   };
 
+  // Prazo da Meta (só Instagram/Messenger), contado da última mensagem do CLIENTE.
+  const canalConversa = selectedLead ? canalDoLead(selectedLead) : null;
+  const ultimaDoCliente = selectedLead
+    ? (mensagens.filter((m) => m.lead_id === selectedLead.id && m.remetente === "usuario").slice(-1)[0]?.created_at ?? null)
+    : null;
+  const prazo = canalConversa && canalConversa !== "whatsapp" ? prazoMeta(ultimaDoCliente, agora) : null;
+  const prazoBloqueado = prazo?.faixa === "bloqueado";
+
   const enviar = async () => {
-    if (!input.trim() || !selectedLead || sending) return;
+    if (!input.trim() || !selectedLead || sending || prazoBloqueado) return;
     const texto = input.trim();
     setInput("");
     setSending(true);
@@ -509,6 +559,9 @@ function CentralChatInner() {
   const origemInfo = selectedLead ? origemCfg(selectedLead.origem) : null;
 
   const modoHumano = selectedLead?.em_atendimento_humano ?? false;
+  const rotuloCanal = canalConversa === "instagram"
+    ? `Respondendo pelo Instagram (@${selectedLead?.ig_username ?? "usuario"})`
+    : canalConversa === "facebook" ? "Respondendo pelo Messenger" : "Respondendo pelo WhatsApp";
 
   return (
     <div className="flex h-[calc(100vh-48px)] md:h-screen overflow-hidden bg-[#f4f4f2]">
@@ -562,6 +615,25 @@ function CentralChatInner() {
               );
             })}
           </div>
+
+          {/* Filtro por canal */}
+          <div className="flex gap-1 overflow-x-auto pb-0.5 scrollbar-none">
+            {(["Todos", "whatsapp", "instagram", "facebook"] as const).map((c) => {
+              const ativo = canalFiltro === c;
+              const label = c === "Todos" ? "Todos os canais" : CANAL_NOME[c];
+              return (
+                <button
+                  key={c}
+                  onClick={() => { setCanalFiltro(c); setPaginaLeads(0); }}
+                  className={`flex-shrink-0 px-2.5 py-1 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all ${
+                    ativo ? "bg-gray-900 text-white" : "bg-gray-50 text-gray-400 hover:bg-gray-100 border border-gray-100"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Lista de leads */}
@@ -570,7 +642,7 @@ function CentralChatInner() {
             <div className="p-10 text-center">
               <MessageSquare size={28} className="mx-auto text-gray-200 mb-3" />
               <p className="text-[10px] font-black uppercase text-gray-300 tracking-widest">
-                {busca || filtro !== "Todos" ? "Nenhum resultado" : "Sem conversas ainda"}
+                {busca || filtro !== "Todos" || canalFiltro !== "Todos" ? "Nenhum resultado" : "Sem conversas ainda"}
               </p>
             </div>
           ) : leadsFiltrados.map((lead) => {
@@ -606,8 +678,9 @@ function CentralChatInner() {
                   {/* Info */}
                   <div className="flex-1 min-w-0">
                     <div className="flex justify-between items-start gap-1">
-                      <p className="text-[11px] font-black uppercase tracking-tight text-gray-900 truncate">
-                        {lead.nome || contatoDoLead(lead)}
+                      <p className="flex items-center gap-1.5 min-w-0 text-[11px] font-black uppercase tracking-tight text-gray-900">
+                        <span className="truncate">{lead.nome || contatoDoLead(lead)}</span>
+                        <SeloCanal canal={canalDoLead(lead)} />
                       </p>
                       <span className="text-[8px] text-gray-400 font-bold flex-shrink-0 mt-0.5">
                         {lead.ultimaMensagem?.created_at
@@ -705,6 +778,7 @@ function CentralChatInner() {
                   {selectedLead.nome || "Cliente Interessado"}
                 </h3>
                 <div className="flex items-center gap-2 mt-0.5 flex-wrap">
+                  <SeloCanal canal={canalDoLead(selectedLead)} />
                   <p className={`text-[9px] font-bold text-gray-400 tracking-widest ${selectedLead.canal === "instagram" || selectedLead.canal === "facebook" ? "" : "uppercase"}`}>
                     {contatoDoLead(selectedLead)}
                   </p>
@@ -984,25 +1058,40 @@ function CentralChatInner() {
                 </button>
               </div>
             )}
+            {prazo && prazo.faixa !== "ok" && (
+              <div className={`mb-3 px-3 py-2 rounded-xl border text-[10px] font-bold ${
+                prazo.faixa === "bloqueado"
+                  ? "bg-red-50 border-red-200 text-red-700"
+                  : "bg-amber-50 border-amber-200 text-amber-700"
+              }`}>
+                {prazo.faixa === "bloqueado"
+                  ? `Passaram ${Math.floor(prazo.horas / 24)} dias desde a última mensagem do cliente. A Meta não permite responder depois de 7 dias, então o envio está bloqueado.`
+                  : `Passaram ${Math.floor(prazo.horas)}h desde a última mensagem do cliente. A Meta pode recusar a resposta (o prazo normal é de 24h).`}
+              </div>
+            )}
             <div className="flex items-end gap-3">
               <div className={`flex-1 rounded-2xl border px-4 py-3 transition-colors ${
                 modoHumano
                   ? "bg-gray-50 border-gray-100"
                   : "bg-gray-50/50 border-gray-100 opacity-60"
               }`}>
+                {canalConversa && (
+                  <p className="text-[10px] font-bold text-gray-400 mb-1">{rotuloCanal}</p>
+                )}
                 <textarea
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={handleKeyDown}
                   onFocus={() => { if (!modoHumano) assumirConversa(); }}
-                  placeholder={modoHumano ? "Digite sua mensagem...  (Enter para enviar)" : "Clique para assumir e digitar..."}
+                  disabled={prazoBloqueado}
+                  placeholder={prazoBloqueado ? "Prazo de 7 dias encerrado" : modoHumano ? "Digite sua mensagem...  (Enter para enviar)" : "Clique para assumir e digitar..."}
                   rows={1}
                   className="w-full bg-transparent outline-none resize-none text-sm text-gray-900 placeholder:text-gray-300 font-medium max-h-32"
                 />
               </div>
               <button
                 onClick={enviar}
-                disabled={!input.trim() || sending}
+                disabled={!input.trim() || sending || prazoBloqueado}
                 className="w-12 h-12 bg-red-600 hover:bg-red-700 text-white rounded-2xl flex items-center justify-center transition-all shadow-lg shadow-red-600/20 disabled:opacity-40 disabled:cursor-not-allowed hover:scale-105 active:scale-95"
               >
                 {sending
