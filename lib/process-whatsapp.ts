@@ -48,7 +48,9 @@ import { logWebhookError } from "@/lib/error-log";
 import { lerAcoes, compararDecisoes, registrarShadow } from "@/lib/shadow-acoes";
 import { getCachedHistory, cacheHistory, invalidateHistory, appendHistory, circuitIsOpen, circuitRecordFailure, circuitRecordSuccess, acquireLeadLock, releaseLeadLock, setTrocaStandby, isTrocaStandby, clearTrocaStandby, gerenteNaJanela, enfileirarAlertaGerente, retirarAlertasGerente, marcarNaoRespondidas, lerNaoRespondidas, limparNaoRespondidas } from "@/lib/redis";
 import { Vehicle } from "@/types/vehicle";
-import { ehMidiaDireto } from "@/lib/midia-chat";
+import { ehMidiaDireto, ehFotoExtraDireto, MARCA_FOTO_CLIENTE } from "@/lib/midia-chat";
+import type { ImagemDireto } from "@/lib/midia-direto";
+import { semTelefoneSocial } from "@/lib/instagram-regras";
 
 type Temperatura = "FRIO" | "MORNO" | "QUENTE";
 
@@ -257,6 +259,7 @@ export interface WhatsAppJobPayload {
   audioMediaId?: string;  // Meta Cloud API: media ID para resolver via Graph API
   /** Chamado quando a mensagem do cliente foi gravada (anexo de mídia do direct). Não é esperado. */
   aoGravarMensagem?: (mensagemId: string, leadId: string) => void;
+  imagemDireto?: ImagemDireto; // direct/Messenger: foto do cliente já baixada
   imageThumbnail?: string; // base64 JPEG thumbnail de foto enviada pelo cliente (fallback se a decriptação da foto original falhar)
   imageUrl?: string;       // URL criptografada da foto original enviada pelo cliente (Avisa/Baileys)
   imageMediaKey?: string;  // chave de decriptação da foto original
@@ -1347,7 +1350,6 @@ function palavrasDoModeloNoTexto(modelo: string | null | undefined, texto: strin
  *  Dois carros do mesmo modelo só se distinguem pela cor: "temos outra Toro
  *  Freedom 2022 prata" -> as fotos têm que ser da prata, não da branca que está
  *  em foco (APROVE 21/09, Osmar). */
-const MARCA_FOTO_CLIENTE = "[Cliente enviou foto(s) do veículo]";
 
 // "Bom dia", "boa noite, Deus abençoe", "amém 🙏" — mensagem que só cumprimenta,
 // sem pergunta nem assunto. Usada pra não transformar o turno em alerta.
@@ -1573,7 +1575,8 @@ export async function processWhatsAppMessage(job: WhatsAppJobPayload): Promise<v
   };
 
   // sendAlert: para notificações ao gerente — sem typing delay, para não ser cortado pelo runtime
-  const sendAlert = async (to: string, text: string) => {
+  const sendAlert = async (to: string, textoAlerta: string) => {
+    const text = semTelefoneSocial(textoAlerta, phone);
     if (ehAutoEnvio(to)) {
       console.log(`🔕 [Alerta suprimido] destino ${to} é o próprio número do agente — ver no painel.`);
       return null as any;
@@ -1591,7 +1594,8 @@ export async function processWhatsAppMessage(job: WhatsAppJobPayload): Promise<v
 
   // sendAlertComLink: alerta ao gerente com botão "Abrir Conversa" (wa.me link clicável)
   // Meta → CTA button com fallback texto; Avisa → texto com link
-  const sendAlertComLink = async (gerenteTo: string, body: string, clientePhone: string) => {
+  const sendAlertComLink = async (gerenteTo: string, corpoAlerta: string, clientePhone: string) => {
+    const body = semTelefoneSocial(corpoAlerta, clientePhone);
     if (ehAutoEnvio(gerenteTo)) {
       console.log(`🔕 [Alerta suprimido] destino ${gerenteTo} é o próprio número do agente — ver no painel.`);
       return;
@@ -2320,7 +2324,12 @@ Responda apenas com o JSON, sem markdown.`;
     // como placeholder — dá pra confirmar "é uma foto de carro", não pra
     // avaliar lataria, documento ou o que quer que o cliente tenha mandado.
     let mediaUrlFoto: string | null = null;
-    if ((job.imageUrl && job.imageMediaKey) || job.imageMediaId) {
+    if (job.imagemDireto) {
+      // Direct/Messenger: só a entrada muda (a foto já chegou baixada). Daqui
+      // pra baixo é o mesmo caminho da foto do WhatsApp.
+      fotoBase64 = job.imagemDireto.base64;
+      mediaUrlFoto = await job.imagemDireto.guardar(lead.id);
+    } else if ((job.imageUrl && job.imageMediaKey) || job.imageMediaId) {
       try {
         // Cloud API: a foto não vem criptografada no payload — vem um media id
         // que se troca por uma URL autenticada (mesmo caminho do áudio, passo 1).
@@ -2356,9 +2365,11 @@ Responda apenas com o JSON, sem markdown.`;
     // digitado o nome do carro.
     const imagemParaLer = fotoBase64 ?? job.imageThumbnail ?? null;
     if (imagemParaLer) {
-      const leitura = await lerImagemDoCliente(imagemParaLer);
+      const leitura = await lerImagemDoCliente(imagemParaLer, job.imagemDireto?.mimeType);
       if (leitura) {
-        console.log(`👁️ [Visao] ${phone}: ${leitura.tipo}${leitura.carro ? ` — ${leitura.carro}` : ""}${leitura.preco ? ` (${leitura.preco})` : ""}`);
+        console.log(job.imagemDireto
+          ? `👁️ [Visao] lead ${lead.id}: ${leitura.tipo}`
+          : `👁️ [Visao] ${phone}: ${leitura.tipo}${leitura.carro ? ` — ${leitura.carro}` : ""}${leitura.preco ? ` (${leitura.preco})` : ""}`);
         if (leitura.tipo === "carro_do_cliente") {
           carroDaFotoDoCliente = leitura.carro;
         }
@@ -2599,7 +2610,7 @@ Responda apenas com o JSON, sem markdown.`;
 
     let pendentesQuery = supabaseAdmin
       .from("mensagens")
-      .select("id, content, created_at")
+      .select("id, content, created_at, media_url")
       .eq("lead_id", lead.id)
       .eq("remetente", "usuario")
       .order("created_at", { ascending: true });
@@ -2607,7 +2618,7 @@ Responda apenas com o JSON, sem markdown.`;
       pendentesQuery = pendentesQuery.gt("created_at", ultimoAgente.created_at);
     }
     const { data: pendentes } = await pendentesQuery;
-    let listaPendentes = pendentes ?? [];
+    let listaPendentes = (pendentes ?? []).filter((m) => !ehFotoExtraDireto(m.media_url));
 
     let minhaMensagemAindaPendente = listaPendentes.some((m) => m.id === mensagemUsuarioId);
     // Fala do agente depois da minha mensagem nem sempre a respondeu: se ela chegou
@@ -2618,7 +2629,7 @@ Responda apenas com o JSON, sem markdown.`;
       if (naoRespondidas.includes(mensagemUsuarioId)) {
         const { data: forcadas } = await supabaseAdmin
           .from("mensagens")
-          .select("id, content, created_at")
+          .select("id, content, created_at, media_url")
           .in("id", naoRespondidas)
           .order("created_at", { ascending: true });
         const jaNaLista = new Set(listaPendentes.map((m) => m.id));
@@ -2652,11 +2663,11 @@ Responda apenas com o JSON, sem markdown.`;
           depois = await agenteDepois();
         }
         const { data: aPartirDaMinha } = await supabaseAdmin
-          .from("mensagens").select("id, content, created_at")
+          .from("mensagens").select("id, content, created_at, media_url")
           .eq("lead_id", lead.id).eq("remetente", "usuario")
           .gte("created_at", minha!.created_at)
           .order("created_at", { ascending: true });
-        listaPendentes = aPartirDaMinha ?? [];
+        listaPendentes = (aPartirDaMinha ?? []).filter((m) => !ehFotoExtraDireto(m.media_url));
         minhaMensagemAindaPendente = listaPendentes.some((m) => m.id === mensagemUsuarioId);
         // o job das fotos marca esta mensagem como não respondida no passo 12d; já está sendo tratada aqui
         if (minhaMensagemAindaPendente) await limparNaoRespondidas(tenantUserId, lead.id);
@@ -3126,13 +3137,13 @@ Responda apenas com o JSON, sem markdown.`;
       const [{ data: primeiras }, { data: recentes }] = await Promise.all([
         supabaseAdmin
           .from("mensagens")
-          .select("id, remetente, content, created_at, media_tipo")
+          .select("id, remetente, content, created_at, media_tipo, media_url")
           .eq("lead_id", lead.id)
           .order("created_at", { ascending: true })
           .limit(2),
         supabaseAdmin
           .from("mensagens")
-          .select("id, remetente, content, created_at, media_tipo")
+          .select("id, remetente, content, created_at, media_tipo, media_url")
           .eq("lead_id", lead.id)
           .order("created_at", { ascending: false })
           .limit(40),
@@ -3146,11 +3157,11 @@ Responda apenas com o JSON, sem markdown.`;
         // Exclui as mensagens já absorvidas no turno atual consolidado (passo 4c) —
         // senão apareceriam aqui DE NOVO, duplicando o que vai em `partsToGenerate`.
         for (const m of (primeiras ?? [])) {
-          if (idsConsolidadosNaRajada?.has(m.id)) continue;
+          if (idsConsolidadosNaRajada?.has(m.id) || ehFotoExtraDireto(m.media_url)) continue;
           if (!seenIds.has(m.id)) { seenIds.add(m.id); merged.push(m); }
         }
         for (const m of [...(recentes ?? [])].reverse()) {
-          if (idsConsolidadosNaRajada?.has(m.id)) continue;
+          if (idsConsolidadosNaRajada?.has(m.id) || ehFotoExtraDireto(m.media_url)) continue;
           if (!seenIds.has(m.id)) { seenIds.add(m.id); merged.push(m); }
         }
 
@@ -3584,7 +3595,7 @@ Responda apenas com o JSON, sem markdown.`;
               garageConfig?.nome_fantasia || garageConfig?.nome_empresa || "loja",
               // O modelo aprovado não tem campo de nome: vai junto do telefone
               // ("Cliente: +5517… (Adriana Souza)") pra não precisar de outra aprovação.
-              coleta.nome ? `${phone} (${coleta.nome})` : phone,
+              semTelefoneSocial(coleta.nome ? `${phone} (${coleta.nome})` : phone, phone),
               veiculoFinTxt ?? "não informado",
               coleta.entrada!, coleta.cpf!, coleta.nascimento!,
             ], metaCreds);
@@ -5375,12 +5386,12 @@ Responda apenas com o JSON, sem markdown.`;
   if (lead?.id && idsRespondidasNesteTurno.size > 0 && (fotoEnviada || videoEnviado)) {
     const { data: recentesUsuario } = await supabaseAdmin
       .from("mensagens")
-      .select("id, created_at")
+      .select("id, created_at, media_url")
       .eq("lead_id", lead.id)
       .eq("remetente", "usuario")
       .order("created_at", { ascending: false })
       .limit(10);
-    const lista = recentesUsuario ?? [];
+    const lista = (recentesUsuario ?? []).filter((m) => !ehFotoExtraDireto(m.media_url));
     const ultimaDoTurno = lista.find((m) => idsRespondidasNesteTurno.has(m.id))?.created_at;
     const chegaramDurante = ultimaDoTurno
       ? lista.filter((m) => m.created_at > ultimaDoTurno && !idsRespondidasNesteTurno.has(m.id)).map((m) => m.id)
@@ -5401,7 +5412,7 @@ Responda apenas com o JSON, sem markdown.`;
       .maybeSingle();
     let pendentesFinalQuery = supabaseAdmin
       .from("mensagens")
-      .select("id")
+      .select("id, media_url")
       .eq("lead_id", lead.id)
       .eq("remetente", "usuario")
       .order("created_at", { ascending: true });
@@ -5409,7 +5420,7 @@ Responda apenas com o JSON, sem markdown.`;
       pendentesFinalQuery = pendentesFinalQuery.gt("created_at", ultimoAgenteCheck.created_at);
     }
     const { data: pendentesFinal } = await pendentesFinalQuery;
-    const surgiuMensagemNova = (pendentesFinal ?? []).some((m) => !idsRespondidasNesteTurno.has(m.id));
+    const surgiuMensagemNova = (pendentesFinal ?? []).some((m) => !idsRespondidasNesteTurno.has(m.id) && !ehFotoExtraDireto(m.media_url));
     if (surgiuMensagemNova) {
       console.log(`⏭️ [Rajada] Nova mensagem de ${phone} chegou durante o processamento — descarto esta resposta, o próximo job consolida tudo.`);
       await releaseLeadLock(tenantUserId, lead.id).catch(() => {});

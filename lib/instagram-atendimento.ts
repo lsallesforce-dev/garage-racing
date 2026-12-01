@@ -15,7 +15,7 @@
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { processWhatsAppMessage, type GarageConfig, type WhatsAppJobPayload } from "@/lib/process-whatsapp";
-import { isDuplicateMessage, rateLimit } from "@/lib/redis";
+import { isDuplicateMessage, rateLimit, debounceClientImages } from "@/lib/redis";
 import { logWebhookError } from "@/lib/error-log";
 import { CONFIG_GARAGE_SELECT } from "@/lib/config-garage";
 import { assinaturaAtiva } from "@/lib/assinatura";
@@ -30,7 +30,8 @@ import {
 } from "@/lib/instagram";
 import { refsDaMensagem, contextoDaRef, separarLinks, carroTemLink, type RefMidia } from "@/lib/post-direct";
 import { lojaFalouAntes, ehEcoAutomatico, turnosRapidosSeguidos, ROBO_TURNOS } from "@/lib/instagram-regras";
-import { capturarFotosDireto } from "@/lib/midia-direto";
+import { capturarFotosDireto, temFotoPraLer, type ImagemDireto } from "@/lib/midia-direto";
+import { MARCA_FOTO_CLIENTE, PREFIXO_FOTO_EXTRA } from "@/lib/midia-chat";
 
 interface TenantIg {
   userId: string;
@@ -308,6 +309,40 @@ async function comContextoDoCarro(t: TenantIg, refs: RefMidia[], textoCliente: s
   return { texto: [...blocos, textoCliente].filter(Boolean).join("\n"), focoId };
 }
 
+/** Quanto a mensagem espera a foto baixar antes de seguir sem leitura. */
+const TETO_DOWNLOAD_MS = 8_000;
+
+/**
+ * 2ª foto em diante da mesma leva (janela do debounce do WhatsApp). Entra no Chat
+ * e não vira turno: sem leitura, sem resposta, sem alerta. false = não deu pra
+ * guardar (a mensagem segue o caminho normal).
+ */
+async function guardarFotoExtra(t: TenantIg, phone: string, imagem: ImagemDireto): Promise<boolean> {
+  // Lead novo: quem cria é o job da 1ª foto, que pode ainda estar a caminho.
+  let leadId: string | null = null;
+  for (let i = 0; i < 20 && !leadId; i++) {
+    if (i) await new Promise((r) => setTimeout(r, 1000));
+    const { data } = await supabaseAdmin
+      .from("leads").select("id").eq("user_id", t.userId).eq("wa_id", phone).limit(1);
+    leadId = data?.[0]?.id ?? null;
+  }
+  if (!leadId) return false;
+  const url = await imagem.guardar(leadId, PREFIXO_FOTO_EXTRA);
+  if (!url) return false;
+  const { error } = await supabaseAdmin.from("mensagens").insert({
+    lead_id: leadId, content: MARCA_FOTO_CLIENTE, remetente: "usuario", media_url: url, media_tipo: "foto",
+  });
+  // Com o arquivo já enviado, não volta pro caminho normal: o endereço "extra"
+  // na linha de um turno tiraria a mensagem da rajada.
+  if (error) {
+    console.warn(`⚠️ [${t.rede}] foto adicional não gravada no lead ${leadId}: ${error.message}`);
+    return true;
+  }
+  await supabaseAdmin.from("leads").update({ updated_at: new Date().toISOString() }).eq("id", leadId);
+  console.log(`📸 [${t.rede}] foto adicional guardada no lead ${leadId} — sem nova leitura`);
+  return true;
+}
+
 async function tratarMensagem(t: TenantIg, ev: any, pendentes: Promise<void>[]): Promise<void> {
   const msg = ev?.message;
   if (!msg || msg.is_deleted) return;          // leitura, reação, postback, apagada
@@ -370,6 +405,26 @@ async function tratarMensagem(t: TenantIg, ev: any, pendentes: Promise<void>[]):
     return;
   }
 
+  // IA desligada (interruptor do direct, que vale pro Messenger também, ou agente pausado): a mensagem entra
+  // no Chat pro vendedor responder, e o agente não gera resposta.
+  const iaLigada = t.config.ig_direct_ia === true && t.config.agente_pausado !== true;
+  const idadeMs = ev?.timestamp ? Date.now() - Number(ev.timestamp) : 0;
+  const atrasada = Number.isFinite(idadeMs) && idadeMs > 15 * 60 * 1000;
+
+  // Foto anexada pelo cliente vai pro mesmo leitor de imagem do WhatsApp. Prévia
+  // de post/story tem carro próprio e não é lida; sem resposta da IA, também não
+  // (a pré-avaliação responderia mesmo assim).
+  const fotos = capturarFotosDireto(t.userId, msg);
+  let imagem: ImagemDireto | null = null;
+  if (fotos && iaLigada && !atrasada && !refs?.length && temFotoPraLer(msg)) {
+    imagem = await fotos.aguardar(TETO_DOWNLOAD_MS);
+    // Mesma regra do WhatsApp pra leva de fotos: uma leitura e uma resposta.
+    if (imagem && !String(msg.text ?? "").trim() && !(await debounceClientImages(t.userId, phone))) {
+      if (await guardarFotoExtra(t, phone, imagem)) return;
+      imagem = null;
+    }
+  }
+
   let texto = textoBase;
   let foco: { id: string | null } | null = null;
   if (refs?.length) {
@@ -421,16 +476,11 @@ async function tratarMensagem(t: TenantIg, ev: any, pendentes: Promise<void>[]):
     }, { onConflict: "user_id, wa_id" });
   }
 
-  // IA desligada (interruptor do direct, que vale pro Messenger também, ou agente pausado): a mensagem entra
-  // no Chat pro vendedor responder, e o agente não gera resposta.
-  const iaLigada = t.config.ig_direct_ia === true && t.config.agente_pausado !== true;
-
   const { allowed } = await rateLimit(`msg:${t.userId}`, t.config.plano_ativo ? 1000 : 200, 86400);
-  const idadeMs = ev?.timestamp ? Date.now() - Number(ev.timestamp) : 0;
-  const atrasada = Number.isFinite(idadeMs) && idadeMs > 15 * 60 * 1000;
-
-  // Baixa em paralelo; a foto entra na linha da mensagem depois que ela existir.
-  const fotos = capturarFotosDireto(t.userId, msg);
+  // Com a foto entregue, o texto é o do WhatsApp (legenda ou marca de foto). Sem
+  // ela, segue o texto de sempre e a foto entra na linha quando terminar de baixar.
+  const ler = allowed ? imagem : null;
+  if (ler) texto = String(msg.text ?? "").trim() || MARCA_FOTO_CLIENTE;
 
   const job: WhatsAppJobPayload = {
     phone,
@@ -443,7 +493,7 @@ async function tratarMensagem(t: TenantIg, ev: any, pendentes: Promise<void>[]):
     igCreds: t.creds,
     igPerfil,
     ...(!iaLigada || !allowed || atrasada ? { skipSend: true } : {}),
-    ...(fotos ? { aoGravarMensagem: fotos.vincular } : {}),
+    ...(ler ? { imagemDireto: ler } : fotos ? { aoGravarMensagem: fotos.vincular } : {}),
   };
 
   const ESPERAS = [0, 3_000, 15_000];

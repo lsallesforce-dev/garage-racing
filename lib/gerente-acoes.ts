@@ -23,6 +23,7 @@ import { sendMetaReplyButtons, sendMetaAlertaTemplate } from "@/lib/meta";
 import { gerenteNaJanela, enfileirarAlertaGerente, invalidateHistory, setGerenteFoco } from "@/lib/redis";
 import { qstash } from "@/lib/qstash";
 import { carregarCanal, enviarCliente, ehAutoEnvio, normWa, type Canal } from "@/lib/canal-tenant";
+import { semTelefoneSocial } from "@/lib/instagram-regras";
 
 export type TipoAcao = "simular_financiamento" | "enviar_simulacao_cliente" | "reabordar_lead";
 
@@ -60,6 +61,7 @@ export async function perguntarAoGerente(p: {
   destino?: string | null;
   canal?: Canal | null;
 }): Promise<string | null> {
+  p = { ...p, texto: semTelefoneSocial(p.texto, p.clientePhone) };
   const canal = p.canal ?? (await carregarCanal(p.tenant));
   if (!canal) return null;
   const destino = normWa(p.destino ?? canal.gerente);

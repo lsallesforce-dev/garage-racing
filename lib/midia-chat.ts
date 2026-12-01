@@ -2,32 +2,40 @@
 // Como o Chat mostra mídia e marcas de contexto. Puro (roda no navegador e no
 // servidor).
 //
-// Foto que chega pelo direct (Instagram/Messenger) é gravada SÓ em
-// `mensagens.media_url`, com `media_tipo` vazio. De propósito: o histórico que
-// vai pra IA (colapsarRajadaMidia), o follow-up e as travas de "já mandei foto"
-// leem `media_tipo`, e o texto que a IA recebe tem que continuar igual. Quem
-// identifica a foto é o próprio endereço, com o prefixo "direto-". Várias fotos
-// na mesma mensagem ficam no mesmo campo, uma por linha.
+// Foto que chega pelo direct (Instagram/Messenger) é identificada pelo próprio
+// endereço, com o prefixo "direto-". Várias fotos na mesma mensagem ficam no
+// mesmo `media_url`, uma por linha.
+//   - Foto do cliente lida pela IA: `media_tipo` "foto", como no WhatsApp.
+//   - Foto da loja (eco), ou que chegou tarde demais pra leitura: `media_tipo`
+//     vazio, pra não mudar o que a IA lê no histórico.
+//   - "direto-extra-": 2ª foto em diante da mesma leva. Só aparece no Chat; não
+//     é turno da conversa (no WhatsApp ela é descartada).
 
 import { codigoDoCarro, type CarroDaMarca } from "@/lib/post-direct";
 
 export const PREFIXO_MIDIA_DIRETO = "direto-";
+export const PREFIXO_FOTO_EXTRA = "direto-extra-";
+
+/** Texto que o WhatsApp usa pra foto sem legenda. O direct entra com o mesmo. */
+export const MARCA_FOTO_CLIENTE = "[Cliente enviou foto(s) do veículo]";
 
 const URL_DIRETO = /^\/api\/chat-media\/[\w-]+\/[\w-]+\/direto-[\w-]+\.(?:jpg|png|webp)$/;
 
 export const ehMidiaDireto = (url?: string | null): boolean =>
   !!url && URL_DIRETO.test(url.split("\n")[0]);
 
+export const ehFotoExtraDireto = (url?: string | null): boolean =>
+  ehMidiaDireto(url) && url!.split("\n")[0].includes(`/${PREFIXO_FOTO_EXTRA}`);
+
 /** Fotos de uma mensagem do direct. Vazio para todas as outras (WhatsApp, envios da IA). */
-export function fotosDoDireto(m: { media_url?: string | null; media_tipo?: string | null }): string[] {
-  if (m.media_tipo || !m.media_url) return [];
-  return m.media_url.split("\n").filter((u) => URL_DIRETO.test(u));
+export function fotosDoDireto(m: { media_url?: string | null }): string[] {
+  return m.media_url ? m.media_url.split("\n").filter((u) => URL_DIRETO.test(u)) : [];
 }
 
 /** Tira da TELA o aviso que a própria foto já substitui. O banco não muda. */
 export const textoSemAvisoDeFoto = (content: string): string =>
   String(content ?? "")
-    .replace(/^\[(?:Cliente enviou uma foto|mídia enviada pelo (?:Instagram|Messenger))\][ \t]*(?:\n|$)/gm, "")
+    .replace(/^\[(?:Cliente enviou uma foto|Cliente enviou foto\(s\) do veículo|mídia enviada pelo (?:Instagram|Messenger))\][ \t]*(?:\n|$)/gm, "")
     .trim();
 
 // ─── Marca de carro: [Contexto do link: "#A1B2C3 Fiat Uno 2021"] ──────────────

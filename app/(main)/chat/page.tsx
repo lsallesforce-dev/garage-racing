@@ -1011,7 +1011,7 @@ function CentralChatInner() {
               return (
                 <div key={msg.id} className={`flex ${isAgente ? "justify-end" : "justify-start"}`}>
                   <div className={`max-w-[85%] sm:max-w-[70%] flex flex-col gap-1 ${isAgente ? "items-end" : "items-start"}`}>
-                    {msg.media_url && msg.media_tipo === "foto" ? (
+                    {!fotosDirect.length && msg.media_url && msg.media_tipo === "foto" ? (
                       <div className="flex flex-col gap-1">
                         <img
                           src={msg.media_url}
@@ -1024,7 +1024,7 @@ function CentralChatInner() {
                           <span className="text-[10px] text-gray-400 px-1">📷 Foto do cliente</span>
                         )}
                       </div>
-                    ) : msg.media_url && msg.media_tipo === "video" ? (
+                    ) : !fotosDirect.length && msg.media_url && msg.media_tipo === "video" ? (
                       <video
                         src={msg.media_url}
                         controls
@@ -1073,7 +1073,7 @@ function CentralChatInner() {
                       </>
                     )}
                     {/* caption da foto (se houver) */}
-                    {msg.media_url && msg.media_tipo && msg.content && (
+                    {!fotosDirect.length && msg.media_url && msg.media_tipo && msg.content && (
                       <div className="text-[11px] text-gray-500 px-1 max-w-[260px] truncate">{msg.content}</div>
                     )}
                     <div className="flex items-center gap-1.5 px-1">

@@ -41,6 +41,21 @@ export function enderecosDeFoto(msg: any): string[] {
     .slice(0, MAX_FOTOS);
 }
 
+/** Foto já baixada, pronta pro leitor de imagem do pipeline. */
+export interface ImagemDireto {
+  base64: string;
+  mimeType: string;
+  /** Sobe as fotos da mensagem (uma vez só) e devolve o `media_url`. Nunca lança. */
+  guardar: (leadId: string, prefixo?: string) => Promise<string | null>;
+}
+
+/** Anexou foto de verdade? Figurinha (marcada pela Meta) não vai pro leitor. */
+const ehFotoAnexada = (a: any): boolean =>
+  a?.type === "image" && typeof a?.payload?.url === "string" && !!a.payload.url && !a.payload.sticker_id;
+
+export const temFotoPraLer = (msg: any): boolean =>
+  (Array.isArray(msg?.attachments) ? msg.attachments : []).some(ehFotoAnexada);
+
 /** Tipo pelos primeiros bytes — o header da resposta não é considerado. */
 export function tipoDaFoto(b: Buffer): { ext: "jpg" | "png" | "webp"; mime: string } | null {
   if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { ext: "jpg", mime: "image/jpeg" };
@@ -113,9 +128,10 @@ const motivo = (e: unknown): string =>
 
 /**
  * Começa a baixar as fotos da mensagem na hora e devolve:
+ *   - `aguardar`: a primeira foto anexada (não figurinha), se baixar dentro do teto;
  *   - `vincular`: chamar quando a linha em `mensagens` existir (não espera nada);
  *   - `fim`: promessa dos envios em andamento, pra função serverless não morrer antes.
- * null = mensagem sem foto.
+ * null = mensagem sem foto. Cada foto é baixada e enviada uma vez só.
  */
 export function capturarFotosDireto(tenantUserId: string, msg: any, deps: DepsMidia = DEPS) {
   const enderecos = enderecosDeFoto(msg);
@@ -133,22 +149,48 @@ export function capturarFotosDireto(tenantUserId: string, msg: any, deps: DepsMi
         return null;
       })));
 
+  let envio: Promise<string | null> | null = null;
+  const guardar = (leadId: string, prefixo: string = PREFIXO_MIDIA_DIRETO): Promise<string | null> =>
+    envio ??= (async () => {
+      const urls: string[] = [];
+      for (const foto of await baixadas) {
+        if (!foto) continue;
+        const caminho = `${tenantUserId}/${leadId}/${prefixo}${randomUUID()}.${foto.ext}`;
+        try {
+          await deps.subir(caminho, foto.dados, foto.mime);
+          urls.push(`/api/chat-media/${caminho}`);
+        } catch (e) {
+          console.warn(`⚠️ [Direct mídia] lead ${leadId}: upload falhou: ${motivo(e)}`);
+        }
+      }
+      return urls.join("\n") || null;
+    })();
+
+  const anexadas: boolean[] = (Array.isArray(msg?.attachments) ? msg.attachments : [])
+    .filter((a: any) => a?.type === "image" && typeof a?.payload?.url === "string" && a.payload.url)
+    .map(ehFotoAnexada)
+    .slice(0, MAX_FOTOS);
+
   const envios: Promise<void>[] = [];
   return {
+    async aguardar(tetoMs: number): Promise<ImagemDireto | null> {
+      let relogio: ReturnType<typeof setTimeout> | undefined;
+      const prontas = await Promise.race([
+        baixadas,
+        new Promise<null>((r) => { relogio = setTimeout(() => r(null), tetoMs); }),
+      ]);
+      clearTimeout(relogio);
+      if (!prontas) {
+        console.warn(`⚠️ [Direct mídia] download passou de ${tetoMs} ms — segue sem leitura`);
+        return null;
+      }
+      const foto = prontas.find((f, i) => f && anexadas[i]);
+      return foto ? { base64: foto.dados.toString("base64"), mimeType: foto.mime, guardar } : null;
+    },
     vincular(mensagemId: string, leadId: string): void {
       envios.push((async () => {
-        const urls: string[] = [];
-        for (const foto of await baixadas) {
-          if (!foto) continue;
-          const caminho = `${tenantUserId}/${leadId}/${PREFIXO_MIDIA_DIRETO}${randomUUID()}.${foto.ext}`;
-          try {
-            await deps.subir(caminho, foto.dados, foto.mime);
-            urls.push(`/api/chat-media/${caminho}`);
-          } catch (e) {
-            console.warn(`⚠️ [Direct mídia] mensagem ${mensagemId}: upload falhou: ${motivo(e)}`);
-          }
-        }
-        if (urls.length) await deps.gravar(mensagemId, leadId, urls.join("\n"));
+        const url = await guardar(leadId);
+        if (url) await deps.gravar(mensagemId, leadId, url);
       })().catch((e) => console.warn(`⚠️ [Direct mídia] mensagem ${mensagemId}: ${motivo(e)}`)));
     },
     fim: async (): Promise<void> => { await Promise.all(envios); },

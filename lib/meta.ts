@@ -575,7 +575,8 @@ export async function sendMetaAlertaTemplate(
   const parameters = [
     { type: "text", text: paramTemplate(loja, 60) },
     { type: "text", text: paramTemplate(texto) },
-    { type: "text", text: String(clientePhone || "").replace(/\D/g, "") || "-" },
+    // Lead do Instagram/Messenger não tem telefone: o id da rede não vai como número.
+    { type: "text", text: /^(ig|fb):/.test(String(clientePhone)) ? "(sem telefone, ver no Chat)" : String(clientePhone || "").replace(/\D/g, "") || "-" },
   ];
   if (await templateBloqueado(c)) return false;
   for (const nome of ALERTA_TEMPLATES) {

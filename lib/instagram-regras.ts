@@ -44,6 +44,19 @@ export function ehEcoAutomatico(ecoEm: number, primeiroContatoEm: number | null)
 // Medido em 01/12 sobre 120 dias de WhatsApp (~2.450 leads): a sequência mais
 // longa de respostas em até 12s à fala do agente foi 6, e era gente. No caso
 // IA×IA as respostas vinham em 8-10s, sempre.
+/**
+ * Texto de alerta sem o id da rede no lugar do telefone ("+ig:123…"). Lead de
+ * WhatsApp sai exatamente como entrou. O link do Chat (id codificado) fica.
+ */
+export function semTelefoneSocial(texto: string, waId: string | null | undefined): string {
+  const m = String(waId ?? "").match(/^(ig|fb):\w+$/);
+  if (!m) return texto;
+  const rede = m[1] === "fb" ? "Messenger" : "Instagram";
+  return texto
+    .replace(new RegExp(`(?:Número:\\s*)?\\+${waId}(?!\\w)`, "g"), `sem telefone (conversa no ${rede})`)
+    .replace(new RegExp(`(?<![\\w=%])${waId}(?!\\w)`, "g"), `cliente do ${rede}`);
+}
+
 export const ROBO_MAX_SEGUNDOS = 12;
 export const ROBO_TURNOS = 8;
 
