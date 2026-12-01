@@ -13,6 +13,7 @@ import { randomUUID } from "crypto";
 import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, parseGeminiJsonOuTexto, GEMINI_MODEL, GEMINI_FALLBACK_MODEL, thinkingDoAgente } from "@/lib/gemini";
 import { SchemaType, type ResponseSchema } from "@google/generative-ai";
 import { mandouPorEngano, RESPOSTA_ENGANO } from "@/lib/mensagem-engano";
+import { clienteApontouCarro } from "@/lib/trava-anti-chute";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { sendMetaMessage, sendMetaImage, sendMetaVideo, sendMetaAudio, sendMetaCtaButton, markMetaRead, baixarMidiaMeta, sendMetaAlertaTemplate, sendMetaTemplate } from "@/lib/meta";
 import {
@@ -5180,7 +5181,12 @@ Responda apenas com o JSON, sem markdown.`;
         // Já fez essa pergunta na mensagem anterior: repetir não ajuda ninguém.
         const jaPerguntouQualCarro =
           /qual carro do nosso estoque voc[êe] t[áa] procurando/i.test(ultimaMsgAgenteSozinha);
-        if (lista.length === 1 && !clientePediu(lista[0]) && !jaPerguntouQualCarro) {
+        // Marca com um carro só ("essa Ram") ou outra palavra do modelo ("Laramie").
+        const falasCliente = [
+          ...historico.filter((h: any) => h.role === "user").map((h: any) => semBlocosDeContexto(String(h.parts?.[0]?.text ?? ""))),
+          mensagemClientePura,
+        ];
+        if (lista.length === 1 && !clientePediu(lista[0]) && !clienteApontouCarro(lista[0], falasCliente, estoqueChute as any[]) && !jaPerguntouQualCarro) {
           console.warn(`🥅 [Guarda anti-chute] Lead sem carro definido recebeu oferta NÃO pedida do modelo "${lista[0]}". Resposta trocada por pergunta + vínculo desfeito.`);
           aiResponse = "Pra eu te passar os detalhes certinhos, me conta: qual carro do nosso estoque você tá procurando?";
           if (lead?.id) {
