@@ -560,8 +560,13 @@ function CentralChatInner() {
 
   const modoHumano = selectedLead?.em_atendimento_humano ?? false;
   const rotuloCanal = canalConversa === "instagram"
-    ? `Respondendo pelo Instagram (@${selectedLead?.ig_username ?? "usuario"})`
+    ? (selectedLead?.ig_username ? `Respondendo pelo Instagram (@${selectedLead.ig_username})` : "Respondendo pelo Instagram")
     : canalConversa === "facebook" ? "Respondendo pelo Messenger" : "Respondendo pelo WhatsApp";
+  // Até 24h (Instagram/Messenger): quanto falta para o prazo normal acabar.
+  const restanteH = prazo?.faixa === "ok" ? 24 - prazo.horas : null;
+  const textoRestante = restanteH === null ? null
+    : restanteH >= 1 ? `${Math.floor(restanteH)}h para responder`
+    : `${Math.max(1, Math.floor(restanteH * 60))} min para responder`;
 
   return (
     <div className="flex h-[calc(100vh-48px)] md:h-screen overflow-hidden bg-[#f4f4f2]">
@@ -1076,7 +1081,10 @@ function CentralChatInner() {
                   : "bg-gray-50/50 border-gray-100 opacity-60"
               }`}>
                 {canalConversa && (
-                  <p className="text-[10px] font-bold text-gray-400 mb-1">{rotuloCanal}</p>
+                  <p className="text-[10px] font-bold text-gray-400 mb-1">
+                    {rotuloCanal}
+                    {textoRestante && <span className="font-medium text-gray-300"> · {textoRestante}</span>}
+                  </p>
                 )}
                 <textarea
                   value={input}
