@@ -28,7 +28,7 @@ import {
   abrirEco, fecharEco, esperarEcos, marcarLojaFalou, lojaFalouMarcado,
   primeiroContato, lerPrimeiroContato, historicoDaPessoa, tenantRemetente, dadosDaMidia, abrirRef, fecharRef, esperarRefs,
 } from "@/lib/instagram";
-import { refsDaMensagem, marcaDaRef, separarLinks, carroTemLink, type RefMidia } from "@/lib/post-direct";
+import { refsDaMensagem, contextoDaRef, separarLinks, carroTemLink, type RefMidia } from "@/lib/post-direct";
 import { lojaFalouAntes, ehEcoAutomatico, turnosRapidosSeguidos, ROBO_TURNOS } from "@/lib/instagram-regras";
 
 interface TenantIg {
@@ -82,14 +82,14 @@ async function tenantPorUserId(userId: string, creds: IgCreds, rede: RedeSocial)
 // ─── Direct ───────────────────────────────────────────────────────────────────
 
 /** Texto que representa a mensagem no histórico quando ela não é só texto. */
-export function conteudoDaMensagem(msg: any): { texto: string; audioUrl?: string; refs?: RefMidia[]; resto?: string } {
+export function conteudoDaMensagem(msg: any, rede: RedeSocial): { texto: string; audioUrl?: string; refs?: RefMidia[]; resto?: string } {
   const texto = String(msg?.text ?? "").trim();
   // Post/story antes de foto: a prévia do post não é foto do carro do cliente.
-  // Aqui só a marca genérica; o carro é achado depois (comMarcasDeCarro).
+  // Aqui só o contexto genérico; o carro é achado depois (comContextoDoCarro).
   // O post também chega como LINK no texto, sem anexo (teste real, 01/12).
   const { refs: links, resto } = separarLinks(texto);
   const refs = [...refsDaMensagem(msg), ...links];
-  if (refs.length) return { texto: [...refs.map((r) => marcaDaRef(r.tipo, null)), resto].filter(Boolean).join("\n"), refs, resto };
+  if (refs.length) return { texto: [...refs.map(() => contextoDaRef(rede, null)), resto].filter(Boolean).join("\n"), refs, resto };
   const anexos: any[] = Array.isArray(msg?.attachments) ? msg.attachments : [];
   const tipos = anexos.map((a) => String(a?.type ?? ""));
 
@@ -101,7 +101,7 @@ export function conteudoDaMensagem(msg: any): { texto: string; audioUrl?: string
   if (tipos.includes("story_mention")) return { texto: "[Cliente mencionou a loja num story]" };
   // A Meta avisa que houve mensagem mas não diz o quê (na API, o post
   // compartilhado de 29/11 na APROVE aparece assim). Não pode sumir.
-  if (!texto && msg?.is_unsupported) return { texto: marcaDaRef("post", null) };
+  if (!texto && msg?.is_unsupported) return { texto: contextoDaRef(rede, null) };
   return { texto };
 }
 
@@ -287,14 +287,17 @@ export async function carroDaRef(t: TenantIg, ref: RefMidia): Promise<{ carro: a
   return nada;
 }
 
-async function comMarcasDeCarro(t: TenantIg, refs: RefMidia[], textoCliente: string): Promise<string> {
-  const marcas: string[] = [];
+async function comContextoDoCarro(t: TenantIg, refs: RefMidia[], textoCliente: string): Promise<{ texto: string; focoId: string | null }> {
+  const blocos: string[] = [];
+  let focoId: string | null = null;
   for (const r of refs) {
     const { carro, terceiro } = await carroDaRef(t, r).catch(() => ({ carro: null, terceiro: false }));
-    marcas.push(marcaDaRef(r.tipo, carro, terceiro));
+    const vendido = carro?.status_venda === "VENDIDO";
+    blocos.push(contextoDaRef(t.rede, carro, vendido));
+    focoId = carro && !vendido ? carro.id : null;
     console.log(`📎 [${t.rede}] ${r.tipo} ${r.id ?? r.chave ?? "sem id"} → ${carro ? `${carro.id} (${carro.status_venda})` : terceiro ? "outro perfil" : "carro não identificado"}`);
   }
-  return [...marcas, textoCliente].filter(Boolean).join("\n");
+  return { texto: [...blocos, textoCliente].filter(Boolean).join("\n"), focoId };
 }
 
 async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
@@ -312,7 +315,7 @@ async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
     return;
   }
 
-  const { texto: textoBase, audioUrl, refs, resto } = conteudoDaMensagem(msg);
+  const { texto: textoBase, audioUrl, refs, resto } = conteudoDaMensagem(msg, t.rede);
   if (!textoBase && !audioUrl) return;
 
   // Só a forma do que chegou, sem texto nem endereço: pra conhecer o ig_post real.
@@ -360,8 +363,11 @@ async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
   }
 
   let texto = textoBase;
+  let foco: { id: string | null } | null = null;
   if (refs?.length) {
-    texto = await comMarcasDeCarro(t, refs, resto ?? "");
+    const lido = await comContextoDoCarro(t, refs, resto ?? "");
+    texto = lido.texto;
+    foco = { id: lido.focoId };
     await fecharRef(t.userId, phone, marcaRef);
   } else await esperarRefs(t.userId, phone);
 
@@ -397,6 +403,15 @@ async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
   }
 
   await semearLeadDoComentario(t, igsid, igPerfil.username, leadExistente?.id ?? null);
+
+  // Carro do post já vai no lead antes do pipeline, como no comentário: é ele que
+  // diz "lead com carro definido". Post sem carro disponível tira o foco antigo,
+  // senão "Valor" responderia o preço do carro da conversa passada.
+  if (foco && (foco.id || leadExistente)) {
+    await supabaseAdmin.from("leads").upsert({
+      user_id: t.userId, wa_id: phone, canal: t.rede, origem: t.rede, veiculo_id: foco.id,
+    }, { onConflict: "user_id, wa_id" });
+  }
 
   // IA desligada (interruptor do direct, que vale pro Messenger também, ou agente pausado): a mensagem entra
   // no Chat pro vendedor responder, e o agente não gera resposta.

@@ -30,7 +30,6 @@ import { gerarRelatorioPista } from "@/lib/leads";
 import { resolverVendedor } from "@/lib/lead-routing";
 import { classificarLead, liberaAutomatico, origemProvaLead, MAX_MSGS_PARA_CLASSIFICAR } from "@/lib/lead-gate";
 import { sendIgMessage, sendIgImage, sendIgVideo, idSocialDoLead, ehLeadSocial, esperarEcos, type IgCreds } from "@/lib/instagram";
-import { lerBlocosMidia, notaDosBlocos, garantirVendido, semCitarLink, semUrlDeRede, type BlocoResolvido } from "@/lib/post-direct";
 import { transcreverAudioCliente } from "@/lib/transcribe";
 import { decryptWhatsAppAudio } from "@/lib/whatsapp-audio";
 import { decryptWhatsAppImage } from "@/lib/whatsapp-image";
@@ -318,7 +317,7 @@ function instrucaoCanalSocial(canal: "instagram" | "facebook"): string {
   const onde = canal === "facebook" ? "Facebook (Messenger)" : "Instagram (direct)";
   const rede = canal === "facebook" ? "Messenger" : "Instagram";
   return `CANAL DESTA CONVERSA: ${onde}, não WhatsApp. O cliente está falando com a loja pelo ${rede}: ` +
-    "responda tudo aqui mesmo, com mensagens curtas. Não diga que está no WhatsApp nem peça pra ele chamar no WhatsApp " +
+    "responda tudo aqui mesmo. Não diga que está no WhatsApp nem peça pra ele chamar no WhatsApp " +
     "sem motivo. Você não tem o telefone dele: se precisar (agendar visita, simular financiamento), peça o número com " +
     "naturalidade. Não envie áudio.";
 }
@@ -1344,17 +1343,6 @@ function palavrasDoModeloNoTexto(modelo: string | null | undefined, texto: strin
  *  Dois carros do mesmo modelo só se distinguem pela cor: "temos outra Toro
  *  Freedom 2022 prata" -> as fotos têm que ser da prata, não da branca que está
  *  em foco (APROVE 21/09, Osmar). */
-// Tudo que o turno lê do carro em foco, sem o embedding nem os JSON de marketing.
-const COLUNAS_VEICULO_FICHA =
-  "id, user_id, marca, modelo, versao, ano, ano_fabricacao, ano_modelo, cor, quilometragem_estimada, combustivel, cambio, motor, " +
-  "cilindradas, potencia_cv, categoria, condicao, local, preco_sugerido, preco_de, valor_fipe, ipva_valor, parcelas, opcionais, " +
-  "pontos_fortes_venda, detalhes_inspecao, transcricao_vendedor, tags_busca, relatorio_ia, roteiro_pitch, video_url, " +
-  "video_marketing_url, video_takes, fotos, capa_marketing_url, marketing_capa_url, marketing_reel_url, marketing_story_url, " +
-  "marketing_status, status_venda, placa, final_placa, segundo_dono, qtd_proprietarios, tipo_banco, estado_pneus, vistoriado, " +
-  "abaixo_fipe, de_repasse, vistoria_cautelar, passou_leilao, procedencia, restricoes_veiculo, historico_sinistros, " +
-  "historico_manutencao, observacoes_vistoria, municipio_origem, uf_origem, vendedor_id, vendedor_responsavel_id, " +
-  "repasse_texto, ml_item_id, created_at";
-
 const MARCA_FOTO_CLIENTE = "[Cliente enviou foto(s) do veículo]";
 
 // "Bom dia", "boa noite, Deus abençoe", "amém 🙏" — mensagem que só cumprimenta,
@@ -1411,7 +1399,7 @@ async function veiculosCitadosNoTexto(texto: string, tenantUserId: string): Prom
  *  pedido de CPF, e o preço do anúncio virou "entrada" (04/10 e 05/10). */
 function semBlocosDeContexto(msg: string): string {
   return msg
-    .replace(/\[(?:Contexto do link|Lead veio do anúncio|Veículo identificado pelo anúncio|Mercado Livre:|Cliente compartilhou o post|Cliente respondeu ao story)[\s\S]*?\]\s*/g, "")
+    .replace(/\[(?:Contexto do link|Lead veio do anúncio|Veículo identificado pelo anúncio|Mercado Livre:)[\s\S]*?\]\s*/g, "")
     .trim();
 }
 
@@ -2803,7 +2791,9 @@ Responda apenas com o JSON, sem markdown.`;
   // Prefixo do UUID é único no tenant, mas a query exige match ÚNICO: se algum
   // dia colidir, cai no caminho antigo em vez de apontar pro carro errado.
   {
-    const codMatch = userMessage.match(/\[(?:Contexto do link|Lead veio do anúncio):\s*"#([0-9A-Fa-f]{6})\b/);
+    const codigos = [...userMessage.matchAll(/\[(?:Contexto do link|Lead veio do anúncio):\s*"#([0-9A-Fa-f]{6})\b/g)];
+    // Direct: dois posts na mesma rajada, vale o último. No WhatsApp segue o primeiro.
+    const codMatch = viaInstagram ? codigos[codigos.length - 1] : codigos[0];
     if (codMatch) {
       const cod = codMatch[1].toLowerCase();
       // Filtra em JS, não no SQL: `id` é uuid e o Postgres não tem ILIKE pra
@@ -2836,41 +2826,6 @@ Responda apenas com o JSON, sem markdown.`;
       } else {
         console.warn(`⚠️ [Código ${cod.toUpperCase()}] ${casam.length} carros casaram — ignorando o código e caindo na busca por texto`);
       }
-    }
-  }
-
-  // ── 6a3. Post/story que o cliente mandou no direct ──────────────────────────
-  // Lê do TEXTO do turno (já consolidado no 4c), não do job: numa rajada com dois
-  // posts, cada um mantém o seu carro e o ÚLTIMO fica em foco. A situação
-  // (vendido ou não) é relida aqui; a marca só guarda de qual carro é.
-  const blocosMidia: BlocoResolvido[] = [];
-  const carrosDosPosts: Vehicle[] = [];
-  const vendidosDosPosts: { nome: string; preco: number | null }[] = [];
-  if (viaInstagram && lead) {
-    const lidos = lerBlocosMidia(userMessage);
-    if (lidos.length) {
-      const { data: idsLoja } = await supabaseAdmin
-        .from("veiculos").select("id").eq("user_id", tenantUserId).limit(2000);
-      for (const b of lidos) {
-        const casam = b.codigo
-          ? (idsLoja ?? []).filter((r: any) => String(r.id).replace(/-/g, "").toLowerCase().startsWith(b.codigo!))
-          : [];
-        const { data: vs } = casam.length === 1
-          ? await supabaseAdmin.from("veiculos").select(COLUNAS_VEICULO_FICHA).eq("id", casam[0].id).eq("user_id", tenantUserId).limit(1)
-          : { data: null as any[] | null };
-        const v = (vs?.[0] ?? null) as unknown as Vehicle | null;
-        const vendido = !!v && (v as any).status_venda === "VENDIDO";
-        blocosMidia.push({ ...b, situacao: !v ? "sem_carro" : vendido ? "vendido" : "disponivel" });
-        if (v && vendido) vendidosDosPosts.push({ nome: b.nome ?? `${v.marca} ${v.modelo}`, preco: Number(v.preco_sugerido) || null });
-        else if (v && !carrosDosPosts.some((x) => x.id === v.id)) carrosDosPosts.push(v);
-        veiculoPrincipal = v && !vendido ? v : null;
-      }
-      const foco = (veiculoPrincipal as Vehicle | null)?.id ?? null;
-      if ((lead as any).veiculo_id !== foco) {
-        await supabaseAdmin.from("leads").update({ veiculo_id: foco }).eq("id", lead.id);
-        (lead as any).veiculo_id = foco;
-      }
-      console.log(`📎 [Post no direct] ${blocosMidia.map((b) => b.situacao).join(", ")} — foco ${foco ?? "nenhum"}`);
     }
   }
 
@@ -2916,7 +2871,7 @@ Responda apenas com o JSON, sem markdown.`;
   // separados (comum em CTWA com LID), o headline do anúncio foi salvo em origem_mensagem.
   // Usa esse texto para resolver o veículo quando o lead não tem veiculo_id.
   // VALIDA o match assim como 6b — rejeita falsos positivos para deixar 6d resolver.
-  if (!veiculoPrincipal && lead && !adVeiculoId && !blocosMidia.length && (lead as any).origem_mensagem) {
+  if (!veiculoPrincipal && lead && !adVeiculoId && (lead as any).origem_mensagem) {
     const origemMsg: string = (lead as any).origem_mensagem;
     const origemMatch = origemMsg.match(/Lead do an[úu]ncio:\s*(.+)/i);
     if (origemMatch) {
@@ -3048,11 +3003,8 @@ Responda apenas com o JSON, sem markdown.`;
   // antes da busca — o anúncio é resolvido nos steps 6a–6d. Manter o texto aqui
   // poluiria a busca com palavras genéricas (câmbio, cor, flex, couro) que matcham
   // qualquer carro do estoque e trazem resultados incorretos como top.
-  // Com post/story, o nome do carro na marca não é fala do cliente: buscar por ele
-  // trocaria o foco pelo carro do OUTRO post.
-  const userMessageForSearch = blocosMidia.length || (viaInstagram && semUrlDeRede(userMessage) !== userMessage.replace(/\s+/g, " ").trim())
-    ? (semUrlDeRede(semBlocosDeContexto(userMessage)) || "informações")
-    : userMessage
+  // Direct: pode haver mais de um bloco (dois posts) e mensagem só com o post.
+  const userMessageForSearch = viaInstagram ? (semBlocosDeContexto(userMessage) || "informações") : userMessage
     .replace(/^\[(?:Contexto do link|Lead veio do anúncio):[^\]]*\]\s*\n?/m, "")
     .trim() || userMessage; // fallback: se sobrar vazio, usa o original
   // Mensagens de mídia ("Foto", "Video") são intencionalmente curtas — não tratar como msgCurta
@@ -3090,7 +3042,7 @@ Responda apenas com o JSON, sem markdown.`;
     // Evita que "tem foto do Honda?" troque Honda City por Honda HR-V só porque HR-V
     // apareceu primeiro na busca textual por marca.
     const novoVeiculo = topVeiculos[0];
-    const msgNormSwitch = (blocosMidia.length ? userMessageForSearch : userMessage).normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
+    const msgNormSwitch = userMessage.normalize("NFD").replace(/\p{Diacritic}/gu, "").toLowerCase();
     // Só palavra que identifica o carro: "flex" do nome da Fiorino batia com o
     // cliente descrevendo a S10 DELE ("branca, flex, manual") — APROVE 20/10.
     const modeloWordsNovo = (novoVeiculo.modelo ?? "")
@@ -3124,10 +3076,6 @@ Responda apenas com o JSON, sem markdown.`;
   const veiculosParaContexto = (!veiculoPrincipal && hitsTextuais.length === 0)
     ? []
     : topVeiculos;
-  // Todos os carros disponíveis dos posts do turno vão pro contexto, com a ficha.
-  const contextoComPosts = carrosDosPosts.length
-    ? [...carrosDosPosts, ...veiculosParaContexto.filter((v) => !carrosDosPosts.some((x) => x.id === v.id))]
-    : veiculosParaContexto;
   // Índice completo do estoque: serve como "fonte da verdade" quando o cliente
   // menciona um carro que a busca híbrida não trouxe (ex: cliente respondeu "Ok"
   // sobre um Polo Track que estava nas mensagens anteriores — sem o índice, o
@@ -3139,7 +3087,7 @@ Responda apenas com o JSON, sem markdown.`;
     .order("created_at", { ascending: false }).limit(1);
   const selo = seloOferta((seloRow?.[0] as any)?.marketing_oferta_selo);
   const [contextBase, inventoryIndex] = await Promise.all([
-    Promise.resolve(buildStockContext(contextoComPosts, veiculoPrincipal, selo)),
+    Promise.resolve(buildStockContext(veiculosParaContexto, veiculoPrincipal, selo)),
     buildInventoryIndex(tenantUserId),
   ]);
   const context = contextBase + inventoryIndex;
@@ -3271,7 +3219,6 @@ Responda apenas com o JSON, sem markdown.`;
   if (
     lead &&
     !veiculoPrincipal &&
-    !vendidosDosPosts.length &&
     hitsTextuais.length === 0 &&
     historico.length >= 4 &&
     !(lead as any).instrucao_pendente &&
@@ -4627,7 +4574,7 @@ Responda apenas com o JSON, sem markdown.`;
       agenteAutonomo: garageConfig?.agente_autonomo,
     });
 
-    const partsToGenerate: any[] = [{ text: userMessage + notaCidade + notaRajada + notaDosBlocos(blocosMidia) }];
+    const partsToGenerate: any[] = [{ text: userMessage + notaCidade + notaRajada }];
     if (audioData) partsToGenerate.unshift({ inlineData: audioData });
 
     const historicoCorigido = fixHistoryLoops(historico, context);
@@ -4902,11 +4849,7 @@ Responda apenas com o JSON, sem markdown.`;
           precoDoNovoNaResposta = p > 0 && aiResponse.includes(p.toLocaleString("pt-BR", { maximumFractionDigits: 0 }));
         }
         const permiteTraca = novoCarroEmContexto || !veiculoIdAnterior || precoDoNovoNaResposta;
-        // Post/story manda no foco do turno, a menos que o cliente cite outro carro.
-        const focoDoPost = blocosMidia.length > 0 && !clientePediuCarroDiferente;
-        if (focoDoPost) {
-          console.log(`📎 [Post no direct] foco mantido no último post (Gemini disse ${String(veiculoIdFoco).slice(0, 8)})`);
-        } else if (isValidUuidFormat && lead && veiculoIdFoco !== veiculoIdAnterior && permiteTraca) {
+        if (isValidUuidFormat && lead && veiculoIdFoco !== veiculoIdAnterior && permiteTraca) {
           const { data: veiculoFocoValidado } = await supabaseAdmin
             .from("veiculos")
             .select("id")
@@ -5237,11 +5180,7 @@ Responda apenas com o JSON, sem markdown.`;
         // Já fez essa pergunta na mensagem anterior: repetir não ajuda ninguém.
         const jaPerguntouQualCarro =
           /qual carro do nosso estoque voc[êe] t[áa] procurando/i.test(ultimaMsgAgenteSozinha);
-        // Post/story no direct: o cliente apontou o carro sem escrever o nome dele. E
-        // com o carro do post vendido, oferecer uma opção é o esperado.
-        const veioDoPost = vendidosDosPosts.length > 0 || carrosDosPosts.some((v) =>
-          (strip(v.modelo ?? "").split(/\s+/).find((w) => w.length >= 3) ?? "") === lista[0]);
-        if (lista.length === 1 && !clientePediu(lista[0]) && !veioDoPost && !jaPerguntouQualCarro) {
+        if (lista.length === 1 && !clientePediu(lista[0]) && !jaPerguntouQualCarro) {
           console.warn(`🥅 [Guarda anti-chute] Lead sem carro definido recebeu oferta NÃO pedida do modelo "${lista[0]}". Resposta trocada por pergunta + vínculo desfeito.`);
           aiResponse = "Pra eu te passar os detalhes certinhos, me conta: qual carro do nosso estoque você tá procurando?";
           if (lead?.id) {
@@ -5460,17 +5399,6 @@ Responda apenas com o JSON, sem markdown.`;
       await releaseLeadLock(tenantUserId, lead.id).catch(() => {});
       return;
     }
-  }
-
-  // Carro do post/story já vendido: o cliente ouve isso, e o preço dele não sai.
-  if (vendidosDosPosts.length && !geminiIndisponivel && aiResponse) {
-    const { data: precos } = await supabaseAdmin.from("veiculos").select("preco_sugerido")
-      .eq("user_id", tenantUserId).neq("status_venda", "VENDIDO").limit(1000);
-    aiResponse = garantirVendido(aiResponse, vendidosDosPosts, (precos ?? []).map((x: any) => Number(x.preco_sugerido)));
-  }
-
-  if (blocosMidia.length && blocosMidia.every((b) => b.situacao === "sem_carro") && aiResponse) {
-    aiResponse = semCitarLink(aiResponse);
   }
 
   // ── 12z. Takeover in-flight — gerente escreveu durante o Gemini ──────────────
