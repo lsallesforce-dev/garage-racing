@@ -30,7 +30,7 @@ import { gerarRelatorioPista } from "@/lib/leads";
 import { resolverVendedor } from "@/lib/lead-routing";
 import { classificarLead, liberaAutomatico, origemProvaLead, MAX_MSGS_PARA_CLASSIFICAR } from "@/lib/lead-gate";
 import { sendIgMessage, sendIgImage, sendIgVideo, idSocialDoLead, ehLeadSocial, esperarEcos, type IgCreds } from "@/lib/instagram";
-import { lerBlocosMidia, notaDosBlocos, garantirVendido, type BlocoResolvido } from "@/lib/post-direct";
+import { lerBlocosMidia, notaDosBlocos, garantirVendido, semCitarLink, semUrlDeRede, type BlocoResolvido } from "@/lib/post-direct";
 import { transcreverAudioCliente } from "@/lib/transcribe";
 import { decryptWhatsAppAudio } from "@/lib/whatsapp-audio";
 import { decryptWhatsAppImage } from "@/lib/whatsapp-image";
@@ -1344,6 +1344,17 @@ function palavrasDoModeloNoTexto(modelo: string | null | undefined, texto: strin
  *  Dois carros do mesmo modelo só se distinguem pela cor: "temos outra Toro
  *  Freedom 2022 prata" -> as fotos têm que ser da prata, não da branca que está
  *  em foco (APROVE 21/09, Osmar). */
+// Tudo que o turno lê do carro em foco, sem o embedding nem os JSON de marketing.
+const COLUNAS_VEICULO_FICHA =
+  "id, user_id, marca, modelo, versao, ano, ano_fabricacao, ano_modelo, cor, quilometragem_estimada, combustivel, cambio, motor, " +
+  "cilindradas, potencia_cv, categoria, condicao, local, preco_sugerido, preco_de, valor_fipe, ipva_valor, parcelas, opcionais, " +
+  "pontos_fortes_venda, detalhes_inspecao, transcricao_vendedor, tags_busca, relatorio_ia, roteiro_pitch, video_url, " +
+  "video_marketing_url, video_takes, fotos, capa_marketing_url, marketing_capa_url, marketing_reel_url, marketing_story_url, " +
+  "marketing_status, status_venda, placa, final_placa, segundo_dono, qtd_proprietarios, tipo_banco, estado_pneus, vistoriado, " +
+  "abaixo_fipe, de_repasse, vistoria_cautelar, passou_leilao, procedencia, restricoes_veiculo, historico_sinistros, " +
+  "historico_manutencao, observacoes_vistoria, municipio_origem, uf_origem, vendedor_id, vendedor_responsavel_id, " +
+  "repasse_texto, ml_item_id, created_at";
+
 const MARCA_FOTO_CLIENTE = "[Cliente enviou foto(s) do veículo]";
 
 // "Bom dia", "boa noite, Deus abençoe", "amém 🙏" — mensagem que só cumprimenta,
@@ -2845,9 +2856,9 @@ Responda apenas com o JSON, sem markdown.`;
           ? (idsLoja ?? []).filter((r: any) => String(r.id).replace(/-/g, "").toLowerCase().startsWith(b.codigo!))
           : [];
         const { data: vs } = casam.length === 1
-          ? await supabaseAdmin.from("veiculos").select("*").eq("id", casam[0].id).eq("user_id", tenantUserId).limit(1)
+          ? await supabaseAdmin.from("veiculos").select(COLUNAS_VEICULO_FICHA).eq("id", casam[0].id).eq("user_id", tenantUserId).limit(1)
           : { data: null as any[] | null };
-        const v = (vs?.[0] ?? null) as Vehicle | null;
+        const v = (vs?.[0] ?? null) as unknown as Vehicle | null;
         const vendido = !!v && (v as any).status_venda === "VENDIDO";
         blocosMidia.push({ ...b, situacao: !v ? "sem_carro" : vendido ? "vendido" : "disponivel" });
         if (v && vendido) vendidosDosPosts.push({ nome: b.nome ?? `${v.marca} ${v.modelo}`, preco: Number(v.preco_sugerido) || null });
@@ -3039,7 +3050,9 @@ Responda apenas com o JSON, sem markdown.`;
   // qualquer carro do estoque e trazem resultados incorretos como top.
   // Com post/story, o nome do carro na marca não é fala do cliente: buscar por ele
   // trocaria o foco pelo carro do OUTRO post.
-  const userMessageForSearch = blocosMidia.length ? (semBlocosDeContexto(userMessage) || "informações") : userMessage
+  const userMessageForSearch = blocosMidia.length || (viaInstagram && semUrlDeRede(userMessage) !== userMessage.replace(/\s+/g, " ").trim())
+    ? (semUrlDeRede(semBlocosDeContexto(userMessage)) || "informações")
+    : userMessage
     .replace(/^\[(?:Contexto do link|Lead veio do anúncio):[^\]]*\]\s*\n?/m, "")
     .trim() || userMessage; // fallback: se sobrar vazio, usa o original
   // Mensagens de mídia ("Foto", "Video") são intencionalmente curtas — não tratar como msgCurta
@@ -5450,6 +5463,10 @@ Responda apenas com o JSON, sem markdown.`;
     const { data: precos } = await supabaseAdmin.from("veiculos").select("preco_sugerido")
       .eq("user_id", tenantUserId).neq("status_venda", "VENDIDO").limit(1000);
     aiResponse = garantirVendido(aiResponse, vendidosDosPosts, (precos ?? []).map((x: any) => Number(x.preco_sugerido)));
+  }
+
+  if (blocosMidia.length && blocosMidia.every((b) => b.situacao === "sem_carro") && aiResponse) {
+    aiResponse = semCitarLink(aiResponse);
   }
 
   // ── 12z. Takeover in-flight — gerente escreveu durante o Gemini ──────────────

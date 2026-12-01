@@ -28,7 +28,7 @@ import {
   abrirEco, fecharEco, esperarEcos, marcarLojaFalou, lojaFalouMarcado,
   primeiroContato, lerPrimeiroContato, historicoDaPessoa, tenantRemetente, dadosDaMidia, abrirRef, fecharRef, esperarRefs,
 } from "@/lib/instagram";
-import { refsDaMensagem, marcaDaRef, type RefMidia } from "@/lib/post-direct";
+import { refsDaMensagem, marcaDaRef, separarLinks, carroTemLink, type RefMidia } from "@/lib/post-direct";
 import { lojaFalouAntes, ehEcoAutomatico, turnosRapidosSeguidos, ROBO_TURNOS } from "@/lib/instagram-regras";
 
 interface TenantIg {
@@ -82,12 +82,14 @@ async function tenantPorUserId(userId: string, creds: IgCreds, rede: RedeSocial)
 // ─── Direct ───────────────────────────────────────────────────────────────────
 
 /** Texto que representa a mensagem no histórico quando ela não é só texto. */
-export function conteudoDaMensagem(msg: any): { texto: string; audioUrl?: string; refs?: RefMidia[] } {
+export function conteudoDaMensagem(msg: any): { texto: string; audioUrl?: string; refs?: RefMidia[]; resto?: string } {
   const texto = String(msg?.text ?? "").trim();
   // Post/story antes de foto: a prévia do post não é foto do carro do cliente.
   // Aqui só a marca genérica; o carro é achado depois (comMarcasDeCarro).
-  const refs = refsDaMensagem(msg);
-  if (refs.length) return { texto: [...refs.map((r) => marcaDaRef(r.tipo, null)), texto].filter(Boolean).join("\n"), refs };
+  // O post também chega como LINK no texto, sem anexo (teste real, 01/12).
+  const { refs: links, resto } = separarLinks(texto);
+  const refs = [...refsDaMensagem(msg), ...links];
+  if (refs.length) return { texto: [...refs.map((r) => marcaDaRef(r.tipo, null)), resto].filter(Boolean).join("\n"), refs, resto };
   const anexos: any[] = Array.isArray(msg?.attachments) ? msg.attachments : [];
   const tipos = anexos.map((a) => String(a?.type ?? ""));
 
@@ -248,6 +250,14 @@ const CAMPOS_CARRO = "id, marca, modelo, ano, ano_modelo, preco_sugerido, quilom
  */
 export async function carroDaRef(t: TenantIg, ref: RefMidia): Promise<{ carro: any | null; terceiro: boolean }> {
   const nada = { carro: null, terceiro: false };
+  // Link no texto: só o endereço exato de um post que o AutoZap publicou. Se não
+  // casar, não dá pra saber se é da loja — não vira "outro perfil".
+  if (ref.chave) {
+    const { data: todos } = await supabaseAdmin
+      .from("veiculos").select(`${CAMPOS_CARRO}, marketing_posts`).eq("user_id", t.userId).limit(1000);
+    const casam = (todos ?? []).filter((v: any) => carroTemLink(v.marketing_posts, ref.chave!));
+    return casam.length === 1 ? { carro: casam[0], terceiro: false } : nada;
+  }
   if (!ref.id) return nada;
   // 1. O id é de um post que o AutoZap publicou nesta loja (vale mesmo com o
   //    post já apagado ou o story expirado). Filtro em STRING de JSON, ver carroDoPost.
@@ -266,7 +276,7 @@ export async function carroDaRef(t: TenantIg, ref: RefMidia): Promise<{ carro: a
   const { data: todos } = await supabaseAdmin
     .from("veiculos").select(`${CAMPOS_CARRO}, marketing_posts`).eq("user_id", t.userId).limit(1000);
   if (curto) {
-    const casam = (todos ?? []).filter((v: any) => (v.marketing_posts ?? []).some((x: any) => String(x?.permalink ?? "").includes(`/${curto}`)));
+    const casam = (todos ?? []).filter((v: any) => carroTemLink(v.marketing_posts, `ig:${curto}`));
     if (casam.length === 1) return { carro: casam[0], terceiro: false };
   }
 
@@ -282,7 +292,7 @@ async function comMarcasDeCarro(t: TenantIg, refs: RefMidia[], textoCliente: str
   for (const r of refs) {
     const { carro, terceiro } = await carroDaRef(t, r).catch(() => ({ carro: null, terceiro: false }));
     marcas.push(marcaDaRef(r.tipo, carro, terceiro));
-    console.log(`📎 [${t.rede}] ${r.tipo} ${r.id ?? "sem id"} → ${carro ? `${carro.id} (${carro.status_venda})` : terceiro ? "outro perfil" : "carro não identificado"}`);
+    console.log(`📎 [${t.rede}] ${r.tipo} ${r.id ?? r.chave ?? "sem id"} → ${carro ? `${carro.id} (${carro.status_venda})` : terceiro ? "outro perfil" : "carro não identificado"}`);
   }
   return [...marcas, textoCliente].filter(Boolean).join("\n");
 }
@@ -302,8 +312,14 @@ async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
     return;
   }
 
-  const { texto: textoBase, audioUrl, refs } = conteudoDaMensagem(msg);
+  const { texto: textoBase, audioUrl, refs, resto } = conteudoDaMensagem(msg);
   if (!textoBase && !audioUrl) return;
+
+  // Só a forma do que chegou, sem texto nem endereço: pra conhecer o ig_post real.
+  if (msg.attachments?.length || msg.reply_to || msg.is_unsupported) {
+    const forma = (msg.attachments ?? []).map((a: any) => `${a?.type}{${Object.keys(a?.payload ?? {}).join(",")}}`).join(" ");
+    console.log(`🧩 [${t.rede}] campos=${Object.keys(msg).join(",")} anexos=${forma || "-"} reply_to=${Object.keys(msg.reply_to ?? {}).join(",") || "-"}`);
+  }
 
   const phone = waIdSocial(t.rede, igsid);
   const marcaRef = mid ?? `sem-mid-${Date.now()}`;
@@ -345,7 +361,7 @@ async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
 
   let texto = textoBase;
   if (refs?.length) {
-    texto = await comMarcasDeCarro(t, refs, String(msg?.text ?? "").trim());
+    texto = await comMarcasDeCarro(t, refs, resto ?? "");
     await fecharRef(t.userId, phone, marcaRef);
   } else await esperarRefs(t.userId, phone);
 
