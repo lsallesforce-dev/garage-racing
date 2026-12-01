@@ -25,7 +25,10 @@ import {
   type IgCreds, type IgComentario,
   type RedeSocial, waIdSocial, perfilIg, ehEnvioDoSistema,
   sendIgPrivateReply, replyIgComment, replyFbComment, listarComentarios, legendaDoPost,
+  abrirEco, fecharEco, esperarEcos, marcarLojaFalou, lojaFalouMarcado,
+  primeiroContato, lerPrimeiroContato, historicoDaPessoa, tenantRemetente,
 } from "@/lib/instagram";
+import { lojaFalouAntes, ehEcoAutomatico, turnosRapidosSeguidos, ROBO_TURNOS } from "@/lib/instagram-regras";
 
 interface TenantIg {
   userId: string;
@@ -96,38 +99,74 @@ function conteudoDaMensagem(msg: any): { texto: string; audioUrl?: string } {
   return { texto };
 }
 
-/** Lojista respondeu pelo app do Instagram → vira histórico e a IA sai da conversa. */
+/**
+ * Lojista respondeu pelo app do Instagram → vira histórico e a IA sai da conversa.
+ * Sem lead ainda (a loja puxou conversa): guarda a marca, e o lead nasce em
+ * atendimento humano quando a pessoa responder. Não cria lead aqui: a loja
+ * falando com um amigo que nunca responde não pode aparecer no Chat.
+ */
 async function tratarEco(t: TenantIg, ev: any): Promise<void> {
   const mid: string | null = ev?.message?.mid ?? null;
   const cliente = String(ev?.recipient?.id ?? "");
   if (!cliente) return;
+  const waId = waIdSocial(t.rede, cliente);
 
-  // O eco pode chegar antes de o envio terminar de anotar o id no Redis.
-  await new Promise((r) => setTimeout(r, 2500));
-  if (await ehEnvioDoSistema(mid)) return;
-  if (mid && await isDuplicateMessage(t.userId, mid)) return;
+  const marca = mid ?? `sem-mid-${Date.now()}`;
+  await abrirEco(t.userId, waId, marca);
+  try {
+    // O eco pode chegar antes de o envio terminar de anotar o id no Redis.
+    for (let i = 0; i <= 10; i++) {
+      if (await ehEnvioDoSistema(mid)) return;
+      if (i < 10) await new Promise((r) => setTimeout(r, 250));
+    }
+    if (mid && await isDuplicateMessage(t.userId, mid)) return;
 
-  const { data: leads } = await supabaseAdmin
-    .from("leads").select("id")
-    .eq("user_id", t.userId).eq("wa_id", waIdSocial(t.rede, cliente)).limit(1);
-  const leadId = leads?.[0]?.id;
-  // Sem lead não há conversa do AutoZap pra assumir (o lojista falando com um
-  // amigo pelo direct da loja não vira lead).
-  if (!leadId) return;
+    if (ehEcoAutomatico(Number(ev?.timestamp), await lerPrimeiroContato(t.userId, waId))) {
+      console.log(`🤖 [${t.rede}] saudação automática da loja no 1º contato — não é alguém assumindo`);
+      return;
+    }
 
-  const { texto } = conteudoDaMensagem(ev.message);
-  await Promise.all([
-    supabaseAdmin.from("mensagens").insert({
-      lead_id: leadId,
-      content: texto || `[mídia enviada pelo ${t.rede === "facebook" ? "Messenger" : "Instagram"}]`,
-      remetente: "agente",
-      enviado_por_humano: true,
-    }),
-    supabaseAdmin.from("leads")
-      .update({ em_atendimento_humano: true, updated_at: new Date().toISOString() })
-      .eq("id", leadId),
-  ]);
-  console.log(`🙋 [${t.rede}] lojista respondeu pelo app — lead ${leadId} em atendimento humano`);
+    const acharLead = async () => (await supabaseAdmin
+      .from("leads").select("id")
+      .eq("user_id", t.userId).eq("wa_id", waId).limit(1)).data?.[0]?.id ?? null;
+    let leadId = await acharLead();
+    if (!leadId) {
+      await marcarLojaFalou(t.userId, waId);
+      // A pessoa pode ter respondido (e virado lead) enquanto o eco era analisado.
+      leadId = await acharLead();
+      if (!leadId) {
+        console.log(`🙋 [${t.rede}] loja falou primeiro, sem lead ainda — a resposta entra em atendimento humano`);
+        return;
+      }
+    }
+
+    const { texto } = conteudoDaMensagem(ev.message);
+    await Promise.all([
+      supabaseAdmin.from("mensagens").insert({
+        lead_id: leadId,
+        content: texto || `[mídia enviada pelo ${t.rede === "facebook" ? "Messenger" : "Instagram"}]`,
+        remetente: "agente",
+        enviado_por_humano: true,
+      }),
+      supabaseAdmin.from("leads")
+        .update({ em_atendimento_humano: true, updated_at: new Date().toISOString() })
+        .eq("id", leadId),
+    ]);
+    console.log(`🙋 [${t.rede}] lojista respondeu pelo app — lead ${leadId} em atendimento humano`);
+  } finally {
+    await fecharEco(t.userId, waId, marca);
+  }
+}
+
+/** Textos que o sistema mandou pra esta pessoa como resposta privada a comentário. */
+async function respostasPrivadasPara(t: TenantIg, igsid: string, username: string | null): Promise<string[]> {
+  const filtros = [`autor_id.eq.${igsid}`];
+  if (username && /^[\w.]+$/.test(username)) filtros.push(`autor_username.eq.${username}`);
+  const { data } = await supabaseAdmin
+    .from("ig_comentarios").select("detalhe")
+    .eq("user_id", t.userId).eq("canal", t.rede).in("acao", ["respondido", "respondido_b2b"])
+    .or(filtros.join(",")).limit(20);
+  return (data ?? []).map((c: any) => String(c.detalhe ?? "")).filter(Boolean);
 }
 
 /**
@@ -220,10 +259,66 @@ async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
     .eq("user_id", t.userId).eq("wa_id", phone).limit(1);
   const leadExistente = leads?.[0] ?? null;
 
+  // Anota já o horário do 1º contato: a saudação automática da loja ecoa em
+  // segundos e é por ele que o eco sabe que não é alguém digitando.
+  const antesDe = leadExistente ? 0 : await primeiroContato(t.userId, phone, Number(ev?.timestamp) || Date.now());
+
   // Perfil só quando falta: é uma chamada à Meta por mensagem.
   const igPerfil = !leadExistente?.nome || !leadExistente?.ig_username
     ? await perfilIg(igsid, t.creds, t.rede)
     : { nome: leadExistente.nome, username: leadExistente.ig_username };
+
+  // IA contra IA: quem escreve é a conta de outra loja do AutoZap. A mensagem
+  // fica no Chat e mais nada acontece: sem resposta, sem alerta, sem pipeline
+  // (01/12: a Júlia da APROVE e a IA do AutoZap conversaram 1 minuto sozinhas).
+  let historico: Awaited<ReturnType<typeof historicoDaPessoa>> = null;
+  if (!leadExistente) historico = await historicoDaPessoa(igsid, t.creds, t.rede);
+  const arroba = igPerfil.username ?? leadExistente?.ig_username ?? historico?.username ?? null;
+  const outroTenant = await tenantRemetente(t.userId, igsid, arroba);
+  if (outroTenant) {
+    let leadId: string | null = leadExistente?.id ?? null;
+    if (!leadId) {
+      const { data: novo } = await supabaseAdmin.from("leads").upsert({
+        user_id: t.userId, wa_id: phone, canal: t.rede, origem: t.rede, em_atendimento_humano: true,
+        ...(igPerfil.nome ? { nome: igPerfil.nome } : {}), ...(arroba ? { ig_username: arroba } : {}),
+      }, { onConflict: "user_id, wa_id" }).select("id").limit(1);
+      leadId = novo?.[0]?.id ?? null;
+    }
+    if (leadId) await supabaseAdmin.from("mensagens").insert({ lead_id: leadId, content: texto || "[áudio]", remetente: "usuario" });
+    console.log(`🔒 [${t.rede}] remetente é a conta do tenant ${outroTenant} — IA não responde outra IA`);
+    return;
+  }
+
+  // A loja falou primeiro (ou já atende esta pessoa à mão): o lead nasce em
+  // atendimento humano e o pipeline só guarda a mensagem. Sem conseguir ler o
+  // histórico, não responde.
+  if (!leadExistente) {
+    await esperarEcos(t.userId, phone);
+    const motivo =
+      (await lojaFalouMarcado(t.userId, phone)) ? "a loja escreveu pelo app"
+      : !historico ? "histórico da Meta indisponível"
+      : lojaFalouAntes(historico.msgs, antesDe, await respostasPrivadasPara(t, igsid, arroba)) ? "a loja já falava com esta pessoa"
+      : null;
+    if (motivo) {
+      await supabaseAdmin.from("leads").upsert({
+        user_id: t.userId, wa_id: phone, canal: t.rede, origem: t.rede, em_atendimento_humano: true,
+        ...(arroba ? { ig_username: arroba } : {}),
+      }, { onConflict: "user_id, wa_id" });
+      console.log(`🙋 [${t.rede}] lead novo em atendimento humano — ${motivo}`);
+      if (!historico) await logWebhookError({ tenantUserId: t.userId, phone, messageId: mid, etapa: `historico_${t.rede}`, erro: "sem histórico da Meta: lead entrou em atendimento humano" }).catch(() => {});
+    }
+  } else {
+    // Robô de fora: muitos turnos seguidos respondendo o agente em segundos.
+    const { data: ult } = await supabaseAdmin
+      .from("mensagens").select("remetente, enviado_por_humano, created_at")
+      .eq("lead_id", leadExistente.id).order("created_at", { ascending: false }).limit(60);
+    const turnos = (ult ?? []).reverse().map((m: any) => ({ remetente: m.remetente, humano: m.enviado_por_humano, em: new Date(m.created_at).getTime() }));
+    const rapidos = turnosRapidosSeguidos([...turnos, { remetente: "usuario", em: Date.now() }]);
+    if (rapidos >= ROBO_TURNOS) {
+      await supabaseAdmin.from("leads").update({ em_atendimento_humano: true }).eq("id", leadExistente.id);
+      console.warn(`🤖 [${t.rede}] lead ${leadExistente.id}: ${rapidos} turnos seguidos em segundos — parece robô, atendimento humano`);
+    }
+  }
 
   await semearLeadDoComentario(t, igsid, igPerfil.username, leadExistente?.id ?? null);
 

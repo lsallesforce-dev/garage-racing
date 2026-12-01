@@ -105,6 +105,146 @@ export async function ehEnvioDoSistema(mid: string | null | undefined): Promise<
   try { return (await getClient().get(`igsent:${mid}`)) != null; } catch { return false; }
 }
 
+// ─── Eco ainda sem dono ───────────────────────────────────────────────────────
+// Entre o eco chegar e sabermos se foi gente ou o sistema passam até 2,5s. Nesse
+// meio a IA não pode mandar nada (01/12: "Para" digitado pela loja às 12:21:26,
+// a IA ainda mandou uma mensagem às 12:21:28). Um conjunto por conversa, com o
+// id de cada eco em análise.
+
+const chaveEco = (userId: string, waId: string) => `igeco:${userId}:${waId}`;
+
+export async function abrirEco(userId: string, waId: string, mid: string): Promise<void> {
+  try {
+    const c = getClient();
+    await c.zadd(chaveEco(userId, waId), { score: Date.now(), member: mid });
+    await c.expire(chaveEco(userId, waId), 30);
+  } catch { /* sem Redis volta ao comportamento antigo */ }
+}
+
+export async function fecharEco(userId: string, waId: string, mid: string): Promise<void> {
+  try { await getClient().zrem(chaveEco(userId, waId), mid); } catch { /* expira sozinho */ }
+}
+
+/** Espera os ecos em análise desta conversa terminarem (teto de 4,5s). */
+export async function esperarEcos(userId: string, waId: string): Promise<void> {
+  const fim = Date.now() + 4_500;
+  while (Date.now() < fim) {
+    try {
+      const n = await getClient().zcount(chaveEco(userId, waId), Date.now() - 6_000, "+inf");
+      if (!n) return;
+    } catch { return; }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+// ─── Loja falou primeiro ──────────────────────────────────────────────────────
+// A loja puxou conversa pelo app e ainda não existe lead: guarda a marca, pra
+// quando a pessoa responder o lead nascer em atendimento humano.
+
+const chaveHumano = (userId: string, waId: string) => `ighumano:${userId}:${waId}`;
+
+export async function marcarLojaFalou(userId: string, waId: string): Promise<void> {
+  try { await getClient().set(chaveHumano(userId, waId), Date.now(), { ex: 30 * 86_400 }); } catch { /* a API confirma depois */ }
+}
+
+export async function lojaFalouMarcado(userId: string, waId: string): Promise<boolean> {
+  try { return (await getClient().get(chaveHumano(userId, waId))) != null; } catch { return false; }
+}
+
+/** Horário da 1ª mensagem de quem ainda não é lead (a rajada inteira usa o mesmo). */
+export async function primeiroContato(userId: string, waId: string, ts: number): Promise<number> {
+  const k = `igprimeira:${userId}:${waId}`;
+  try {
+    await getClient().set(k, ts, { nx: true, ex: 600 });
+    const v = Number(await getClient().get(k));
+    return Number.isFinite(v) && v > 0 ? Math.min(v, ts) : ts;
+  } catch { return ts; }
+}
+
+export async function lerPrimeiroContato(userId: string, waId: string): Promise<number | null> {
+  try {
+    const v = Number(await getClient().get(`igprimeira:${userId}:${waId}`));
+    return Number.isFinite(v) && v > 0 ? v : null;
+  } catch { return null; }
+}
+
+/**
+ * Últimas mensagens da conversa com UMA pessoa, direto da Meta. null = não deu
+ * pra ler (quem chama decide); lista vazia = conversa sem histórico.
+ */
+export async function historicoDaPessoa(
+  idCliente: string, creds: IgCreds, rede: RedeSocial,
+): Promise<{ msgs: { deLoja: boolean; texto: string; em: number }[]; username: string | null } | null> {
+  const ler = async () => {
+    const d: any = await Promise.race([
+      graph(`/${creds.pageId}/conversations`, creds.pageToken, {
+        query: {
+          platform: rede === "facebook" ? "messenger" : "instagram",
+          user_id: idCliente,
+          fields: "participants,messages.limit(25){from,created_time,message}",
+        },
+      }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 10_000)),
+    ]);
+    const conv = d?.data?.[0];
+    const meus = new Set([creds.pageId, creds.igId].filter(Boolean).map(String));
+    return {
+      msgs: (conv?.messages?.data ?? []).map((m: any) => ({
+        deLoja: meus.has(String(m?.from?.id ?? "")),
+        texto: String(m?.message ?? ""),
+        em: new Date(m?.created_time ?? 0).getTime(),
+      })),
+      username: (conv?.participants?.data ?? []).find((x: any) => !meus.has(String(x?.id)))?.username ?? null,
+    };
+  };
+  for (let i = 0; i < 2; i++) {
+    try { return await ler(); } catch { /* tenta mais uma vez */ }
+  }
+  return null;
+}
+
+// ─── Contas dos próprios tenants ──────────────────────────────────────────────
+// O id de quem escreve (IGSID) é próprio de cada conta que recebe, não é o id da
+// conta do Instagram: no teste de 01/12 a @autozap.digital_ chegou na APROVE com
+// um id que não existe em meta_paginas. Por isso a comparação é pelo @.
+
+let contasCache: { em: number; lista: { userId: string; pageId: string; igId: string | null; username: string | null }[] } | null = null;
+
+async function contasDosTenants() {
+  if (contasCache && Date.now() - contasCache.em < 10 * 60_000) return contasCache.lista;
+  const { data } = await supabaseAdmin
+    .from("meta_paginas").select("user_id, page_id, page_access_token, instagram_actor_id");
+  if (!data) return contasCache?.lista ?? [];
+  const lista = await Promise.all(data.map(async (p: any) => {
+    let username: string | null = null;
+    if (p.instagram_actor_id) {
+      const k = `igconta:${p.instagram_actor_id}`;
+      try { username = (await getClient().get<string>(k)) ?? null; } catch { /* consulta a Meta */ }
+      if (!username && p.page_access_token) {
+        try {
+          const d = await graph(`/${p.instagram_actor_id}`, p.page_access_token, { query: { fields: "username" } });
+          username = d?.username ? String(d.username).toLowerCase() : null;
+          if (username) await getClient().set(k, username, { ex: 7 * 86_400 }).catch(() => {});
+        } catch { /* token sem acesso: essa conta fica sem @ */ }
+      }
+    }
+    return { userId: String(p.user_id), pageId: String(p.page_id), igId: p.instagram_actor_id ? String(p.instagram_actor_id) : null, username };
+  }));
+  contasCache = { em: Date.now(), lista };
+  return lista;
+}
+
+/** Quem escreveu é a conta de OUTRA loja do AutoZap? Devolve o tenant dela. */
+export async function tenantRemetente(
+  userId: string, idRemetente: string, username: string | null | undefined,
+): Promise<string | null> {
+  const u = username ? username.toLowerCase().replace(/^@/, "") : null;
+  const c = (await contasDosTenants().catch(() => [])).find((x) =>
+    x.userId !== userId &&
+    (x.pageId === idRemetente || (!!x.igId && x.igId === idRemetente) || (!!u && x.username === u)));
+  return c?.userId ?? null;
+}
+
 /** Página + token do tenant. Devolve null se ele não tem Instagram ligado. */
 export async function getIgCreds(userId: string): Promise<IgCreds | null> {
   const { data } = await supabaseAdmin

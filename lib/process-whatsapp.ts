@@ -29,7 +29,7 @@ import { sendAvisaMessage, sendAvisaImage, sendAvisaVideo, sendAvisaAudio } from
 import { gerarRelatorioPista } from "@/lib/leads";
 import { resolverVendedor } from "@/lib/lead-routing";
 import { classificarLead, liberaAutomatico, origemProvaLead, MAX_MSGS_PARA_CLASSIFICAR } from "@/lib/lead-gate";
-import { sendIgMessage, sendIgImage, sendIgVideo, idSocialDoLead, ehLeadSocial, type IgCreds } from "@/lib/instagram";
+import { sendIgMessage, sendIgImage, sendIgVideo, idSocialDoLead, ehLeadSocial, esperarEcos, type IgCreds } from "@/lib/instagram";
 import { transcreverAudioCliente } from "@/lib/transcribe";
 import { decryptWhatsAppAudio } from "@/lib/whatsapp-audio";
 import { decryptWhatsAppImage } from "@/lib/whatsapp-image";
@@ -1478,9 +1478,14 @@ export async function processWhatsAppMessage(job: WhatsAppJobPayload): Promise<v
   const inicioJobIso = new Date().toISOString();
   let leadIdTakeover: string | null = null;
   let gerenteAssumiuCache = false;
+  // Direct/Messenger: o flag também barra ("Assumir" no Chat, robô), menos quando
+  // foi ESTE job que ligou — aí ainda falta mandar a mensagem de passagem.
+  let jobLigouHumano = false;
   const gerenteAssumiuNoMeio = async (): Promise<boolean> => {
     if (gerenteAssumiuCache) return true;
     if (!leadIdTakeover) return false;
+    // Eco da loja ainda em análise: espera saber se foi gente antes de mandar.
+    if (viaInstagram) await esperarEcos(tenantUserId, phone);
     const { data } = await supabaseAdmin
       .from("mensagens")
       .select("id")
@@ -1491,6 +1496,14 @@ export async function processWhatsAppMessage(job: WhatsAppJobPayload): Promise<v
     if (data && data.length > 0) {
       gerenteAssumiuCache = true;
       console.log(`🛑 [Takeover in-flight] Gerente escreveu pra ${phone} durante o processamento — IA não envia mais nada neste turno`);
+    }
+    if (!gerenteAssumiuCache && viaInstagram && !jobLigouHumano) {
+      const { data: l } = await supabaseAdmin
+        .from("leads").select("em_atendimento_humano").eq("id", leadIdTakeover).limit(1);
+      if (l?.[0]?.em_atendimento_humano === true) {
+        gerenteAssumiuCache = true;
+        console.log(`🛑 [Takeover in-flight] ${phone} entrou em atendimento humano durante o processamento — IA não envia mais nada neste turno`);
+      }
     }
     return gerenteAssumiuCache;
   };
@@ -3535,6 +3548,7 @@ Responda apenas com o JSON, sem markdown.`;
             }).catch(() => null);
           }
           respFin = TEXTO_COLETA_COMPLETA + (coleta.nome ? "" : PEDIDO_NOME_FINAL);
+          jobLigouHumano = true;
           await supabaseAdmin.from("leads").update({
             em_atendimento_humano: true,
             status: "QUENTE",
@@ -3582,6 +3596,7 @@ Responda apenas com o JSON, sem markdown.`;
             ].filter(Boolean).join(" · ") || "nada ainda";
             const faltaTxt = falta.map((k) => rotulo[k] ?? k).join(", ");
             const ultimaCli = textoFin.slice(0, 160);
+            jobLigouHumano = true;
             await supabaseAdmin.from("leads").update({
               em_atendimento_humano: true,
               status: "QUENTE",
@@ -4329,7 +4344,8 @@ Responda apenas com o JSON, sem markdown.`;
             if (carUrlFallback) {
               await sendText(phone, `O vídeo é pesado pra mandar aqui. Dá pra ver nesse link: ${carUrlFallback}`);
             }
-            await sendAlert(
+            // Barrado porque a loja assumiu não é falha de entrega.
+            if (!gerenteAssumiuCache) await sendAlert(
               gerentePhone ?? "",
               `⚠️ Vídeo do ${nomeCarroLimpo(veiculoParaVideo)} não foi entregue no WhatsApp (arquivo grande demais ou formato recusado). Cliente +${phone}.`,
             ).catch(() => {});
@@ -5255,7 +5271,7 @@ Responda apenas com o JSON, sem markdown.`;
             // Nem a rede de segurança conseguiu entregar — não deixa o texto
             // do Gemini afirmando envio.
             aiResponse = `Tive um problema pra te mandar as fotos agora. Já vou resolver e te envio.`;
-            if (gerentePhone) {
+            if (gerentePhone && !gerenteAssumiuCache) {
               await sendAlert(
                 gerentePhone,
                 `🚨 FOTO NÃO ENTREGUE — ${veiculoSeguranca.marca} ${veiculoSeguranca.modelo} para ${phone}. O cliente pediu e o envio falhou.`,
