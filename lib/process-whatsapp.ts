@@ -13,7 +13,7 @@ import { randomUUID } from "crypto";
 import { geminiFlashSales, geminiFlashFallback, parseGeminiJson, parseGeminiJsonOuTexto, GEMINI_MODEL, GEMINI_FALLBACK_MODEL, thinkingDoAgente } from "@/lib/gemini";
 import { SchemaType, type ResponseSchema } from "@google/generative-ai";
 import { mandouPorEngano, RESPOSTA_ENGANO } from "@/lib/mensagem-engano";
-import { clienteApontouCarro } from "@/lib/trava-anti-chute";
+import { clienteApontouCarro, ehCarroApontado } from "@/lib/trava-anti-chute";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { sendMetaMessage, sendMetaImage, sendMetaVideo, sendMetaAudio, sendMetaCtaButton, markMetaRead, baixarMidiaMeta, sendMetaAlertaTemplate, sendMetaTemplate } from "@/lib/meta";
 import {
@@ -2779,6 +2779,10 @@ Responda apenas com o JSON, sem markdown.`;
     }
   }
 
+  // Carro que o turno aponta (anúncio ou código): a guarda anti-chute (12b-2) lê.
+  let carroApontado: { id: string; modelo: string | null } | null =
+    veiculoPrincipal && adVeiculoId === veiculoPrincipal.id ? { id: veiculoPrincipal.id, modelo: veiculoPrincipal.modelo ?? null } : null;
+
   // ── 6a2. Código do anúncio — identidade, não semelhança ─────────────────────
   // O cliente CITOU um anúncio que carrega "🔖 Cód.: XXXXXX" (o webhook injeta
   // como "#XXXXXX" na frente do descritor). Isso aponta pra UM carro, então
@@ -2820,6 +2824,7 @@ Responda apenas com o JSON, sem markdown.`;
           console.log(`🔖 [Código ${cod.toUpperCase()}] veículo resolvido: ${v.marca} ${v.modelo} ${(v as any).cor ?? ""} (${v.id})${veiculoPrincipal ? ` — sobrescreve ${veiculoPrincipal.id}` : ""}`);
         }
         veiculoPrincipal = v;
+        carroApontado = { id: v.id, modelo: v.modelo ?? null };
         if (lead && (lead as any).veiculo_id !== v.id) {
           await supabaseAdmin.from("leads").update({ veiculo_id: v.id }).eq("id", lead.id);
           (lead as any).veiculo_id = v.id;
@@ -5186,7 +5191,7 @@ Responda apenas com o JSON, sem markdown.`;
           ...historico.filter((h: any) => h.role === "user").map((h: any) => semBlocosDeContexto(String(h.parts?.[0]?.text ?? ""))),
           mensagemClientePura,
         ];
-        if (lista.length === 1 && !clientePediu(lista[0]) && !clienteApontouCarro(lista[0], falasCliente, estoqueChute as any[]) && !jaPerguntouQualCarro) {
+        if (lista.length === 1 && !clientePediu(lista[0]) && !ehCarroApontado(lista[0], carroApontado, veiculoPrincipal?.id ?? null) && !clienteApontouCarro(lista[0], falasCliente, estoqueChute as any[]) && !jaPerguntouQualCarro) {
           console.warn(`🥅 [Guarda anti-chute] Lead sem carro definido recebeu oferta NÃO pedida do modelo "${lista[0]}". Resposta trocada por pergunta + vínculo desfeito.`);
           aiResponse = "Pra eu te passar os detalhes certinhos, me conta: qual carro do nosso estoque você tá procurando?";
           if (lead?.id) {

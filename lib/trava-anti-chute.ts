@@ -64,3 +64,12 @@ export function clienteApontouCarro(token: string, falas: string[], estoque: Car
   return [...distintivas].some((w) =>
     falou(w) && !estoque.some((x) => tokenDoModelo(x.modelo) !== token && palavras(`${x.marca ?? ""} ${x.modelo ?? ""}`).includes(w)));
 }
+
+/**
+ * Carro que o cliente apontou sem escrever: código do anúncio citado (6a2) ou
+ * anúncio de onde ele veio. Conta como pedido se é o da resposta e segue em foco
+ * (dois carros com o mesmo nome, a resposta pode ter ido pro outro).
+ */
+export const ehCarroApontado = (
+  token: string, apontado: { id: string; modelo: string | null } | null, focoAtualId: string | null,
+): boolean => !!apontado && !!token && tokenDoModelo(apontado.modelo) === token && focoAtualId === apontado.id;
