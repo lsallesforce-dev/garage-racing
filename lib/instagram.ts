@@ -137,6 +137,36 @@ export async function esperarEcos(userId: string, waId: string): Promise<void> {
   }
 }
 
+// Post/story em leitura: achar o carro leva 1-2s e o "Valor" que vem junto
+// passaria na frente, sem carro. O texto espera o post terminar.
+const chaveRef = (userId: string, waId: string) => `igref:${userId}:${waId}`;
+
+export async function abrirRef(userId: string, waId: string, mid: string): Promise<void> {
+  try {
+    const c = getClient();
+    await c.zadd(chaveRef(userId, waId), { score: Date.now(), member: mid });
+    await c.expire(chaveRef(userId, waId), 60);
+  } catch { /* sem Redis só perde a ordem garantida */ }
+}
+
+export async function fecharRef(userId: string, waId: string, mid: string): Promise<void> {
+  try { await getClient().zrem(chaveRef(userId, waId), mid); } catch { /* expira sozinho */ }
+}
+
+export async function esperarRefs(userId: string, waId: string): Promise<void> {
+  const inicio = Date.now();
+  let esperou = false;
+  while (Date.now() - inicio < 15_000) {
+    try {
+      if (!(await getClient().zcount(chaveRef(userId, waId), inicio - 20_000, inicio))) break;
+    } catch { return; }
+    esperou = true;
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  // Tempo do post entrar em `mensagens` antes do texto.
+  if (esperou) await new Promise((r) => setTimeout(r, 1_500));
+}
+
 // ─── Loja falou primeiro ──────────────────────────────────────────────────────
 // A loja puxou conversa pelo app e ainda não existe lead: guarda a marca, pra
 // quando a pessoa responder o lead nascer em atendimento humano.
@@ -429,6 +459,21 @@ export async function legendaDoPost(mediaId: string, creds: IgCreds, rede: RedeS
   } catch {
     return null;
   }
+}
+
+/**
+ * De quem é a mídia e qual a legenda. null = a Meta não mostra (apagada, story
+ * expirado, conta de terceiro). O token lê post de outra conta do mesmo
+ * administrador, por isso `dono` tem que ser comparado com a conta da loja.
+ */
+export async function dadosDaMidia(mediaId: string, creds: IgCreds): Promise<{ dono: string | null; legenda: string; permalink: string | null } | null> {
+  try {
+    const d: any = await Promise.race([
+      graph(`/${mediaId}`, creds.pageToken, { query: { fields: "owner,caption,permalink" } }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error("timeout")), 8_000)),
+    ]);
+    return { dono: d?.owner?.id ? String(d.owner.id) : null, legenda: String(d?.caption ?? ""), permalink: d?.permalink ?? null };
+  } catch { return null; }
 }
 
 export interface IgComentario {

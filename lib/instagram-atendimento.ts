@@ -26,8 +26,9 @@ import {
   type RedeSocial, waIdSocial, perfilIg, ehEnvioDoSistema,
   sendIgPrivateReply, replyIgComment, replyFbComment, listarComentarios, legendaDoPost,
   abrirEco, fecharEco, esperarEcos, marcarLojaFalou, lojaFalouMarcado,
-  primeiroContato, lerPrimeiroContato, historicoDaPessoa, tenantRemetente,
+  primeiroContato, lerPrimeiroContato, historicoDaPessoa, tenantRemetente, dadosDaMidia, abrirRef, fecharRef, esperarRefs,
 } from "@/lib/instagram";
+import { refsDaMensagem, marcaDaRef, type RefMidia } from "@/lib/post-direct";
 import { lojaFalouAntes, ehEcoAutomatico, turnosRapidosSeguidos, ROBO_TURNOS } from "@/lib/instagram-regras";
 
 interface TenantIg {
@@ -81,8 +82,12 @@ async function tenantPorUserId(userId: string, creds: IgCreds, rede: RedeSocial)
 // ─── Direct ───────────────────────────────────────────────────────────────────
 
 /** Texto que representa a mensagem no histórico quando ela não é só texto. */
-function conteudoDaMensagem(msg: any): { texto: string; audioUrl?: string } {
+export function conteudoDaMensagem(msg: any): { texto: string; audioUrl?: string; refs?: RefMidia[] } {
   const texto = String(msg?.text ?? "").trim();
+  // Post/story antes de foto: a prévia do post não é foto do carro do cliente.
+  // Aqui só a marca genérica; o carro é achado depois (comMarcasDeCarro).
+  const refs = refsDaMensagem(msg);
+  if (refs.length) return { texto: [...refs.map((r) => marcaDaRef(r.tipo, null)), texto].filter(Boolean).join("\n"), refs };
   const anexos: any[] = Array.isArray(msg?.attachments) ? msg.attachments : [];
   const tipos = anexos.map((a) => String(a?.type ?? ""));
 
@@ -91,11 +96,10 @@ function conteudoDaMensagem(msg: any): { texto: string; audioUrl?: string } {
 
   if (tipos.includes("image")) return { texto: texto ? `[Cliente enviou uma foto]\n${texto}` : "[Cliente enviou uma foto]" };
   if (tipos.includes("video")) return { texto: texto ? `[Cliente enviou um vídeo]\n${texto}` : "[Cliente enviou um vídeo]" };
-  if (tipos.includes("share") || tipos.includes("ig_reel") || tipos.includes("reel")) {
-    return { texto: texto ? `[Cliente compartilhou um post]\n${texto}` : "[Cliente compartilhou um post da loja]" };
-  }
   if (tipos.includes("story_mention")) return { texto: "[Cliente mencionou a loja num story]" };
-  if (msg?.reply_to?.story) return { texto: texto ? `[Respondeu a um story da loja]\n${texto}` : "[Cliente reagiu a um story da loja]" };
+  // A Meta avisa que houve mensagem mas não diz o quê (na API, o post
+  // compartilhado de 29/11 na APROVE aparece assim). Não pode sumir.
+  if (!texto && msg?.is_unsupported) return { texto: marcaDaRef("post", null) };
   return { texto };
 }
 
@@ -140,7 +144,7 @@ async function tratarEco(t: TenantIg, ev: any): Promise<void> {
       }
     }
 
-    const { texto } = conteudoDaMensagem(ev.message);
+    const texto = String(ev?.message?.text ?? "").trim();
     await Promise.all([
       supabaseAdmin.from("mensagens").insert({
         lead_id: leadId,
@@ -235,6 +239,54 @@ async function semearLeadDoComentario(
   }
 }
 
+const CAMPOS_CARRO = "id, marca, modelo, ano, ano_modelo, preco_sugerido, quilometragem_estimada, status_venda";
+
+/**
+ * Carro de um post/story que o CLIENTE mandou. Diferente do comentário
+ * (carroDoPost): aqui carro vendido também volta, porque a IA precisa dizer que
+ * foi vendido, e o post pode não ser da loja.
+ */
+export async function carroDaRef(t: TenantIg, ref: RefMidia): Promise<{ carro: any | null; terceiro: boolean }> {
+  const nada = { carro: null, terceiro: false };
+  if (!ref.id) return nada;
+  // 1. O id é de um post que o AutoZap publicou nesta loja (vale mesmo com o
+  //    post já apagado ou o story expirado). Filtro em STRING de JSON, ver carroDoPost.
+  const { data: porId } = await supabaseAdmin
+    .from("veiculos").select(CAMPOS_CARRO).eq("user_id", t.userId)
+    .contains("marketing_posts", JSON.stringify([{ post_id: ref.id }])).limit(2);
+  if (porId?.length === 1) return { carro: porId[0], terceiro: false };
+
+  // 2. Pergunta à Meta de quem é. Só segue se for da própria loja.
+  const m = await dadosDaMidia(ref.id, t.creds);
+  if (!m) return nada;
+  if (!m.dono || m.dono !== String(t.creds.igId ?? "")) return { carro: null, terceiro: !!m.dono };
+
+  // 3. Mesmo post com outro id: compara o endereço.
+  const curto = m.permalink?.match(/\/(?:p|reel|tv)\/([\w-]+)/)?.[1];
+  const { data: todos } = await supabaseAdmin
+    .from("veiculos").select(`${CAMPOS_CARRO}, marketing_posts`).eq("user_id", t.userId).limit(1000);
+  if (curto) {
+    const casam = (todos ?? []).filter((v: any) => (v.marketing_posts ?? []).some((x: any) => String(x?.permalink ?? "").includes(`/${curto}`)));
+    if (casam.length === 1) return { carro: casam[0], terceiro: false };
+  }
+
+  // 4. Legenda, só como apoio: exige o modelo E o ano ou o preço, e um carro só
+  //    na frente (vendido também concorre, senão o parecido ganharia).
+  const p = pontuarPelaLegenda(m.legenda, todos ?? []);
+  if (p[0] && p[0].score >= 150 && (!p[1] || p[1].score < p[0].score)) return { carro: p[0].v, terceiro: false };
+  return nada;
+}
+
+async function comMarcasDeCarro(t: TenantIg, refs: RefMidia[], textoCliente: string): Promise<string> {
+  const marcas: string[] = [];
+  for (const r of refs) {
+    const { carro, terceiro } = await carroDaRef(t, r).catch(() => ({ carro: null, terceiro: false }));
+    marcas.push(marcaDaRef(r.tipo, carro, terceiro));
+    console.log(`📎 [${t.rede}] ${r.tipo} ${r.id ?? "sem id"} → ${carro ? `${carro.id} (${carro.status_venda})` : terceiro ? "outro perfil" : "carro não identificado"}`);
+  }
+  return [...marcas, textoCliente].filter(Boolean).join("\n");
+}
+
 async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
   const msg = ev?.message;
   if (!msg || msg.is_deleted) return;          // leitura, reação, postback, apagada
@@ -250,10 +302,12 @@ async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
     return;
   }
 
-  const { texto, audioUrl } = conteudoDaMensagem(msg);
-  if (!texto && !audioUrl) return;
+  const { texto: textoBase, audioUrl, refs } = conteudoDaMensagem(msg);
+  if (!textoBase && !audioUrl) return;
 
   const phone = waIdSocial(t.rede, igsid);
+  const marcaRef = mid ?? `sem-mid-${Date.now()}`;
+  if (refs?.length) await abrirRef(t.userId, phone, marcaRef);
   const { data: leads } = await supabaseAdmin
     .from("leads").select("id, nome, ig_username")
     .eq("user_id", t.userId).eq("wa_id", phone).limit(1);
@@ -284,10 +338,16 @@ async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
       }, { onConflict: "user_id, wa_id" }).select("id").limit(1);
       leadId = novo?.[0]?.id ?? null;
     }
-    if (leadId) await supabaseAdmin.from("mensagens").insert({ lead_id: leadId, content: texto || "[áudio]", remetente: "usuario" });
+    if (leadId) await supabaseAdmin.from("mensagens").insert({ lead_id: leadId, content: textoBase || "[áudio]", remetente: "usuario" });
     console.log(`🔒 [${t.rede}] remetente é a conta do tenant ${outroTenant} — IA não responde outra IA`);
     return;
   }
+
+  let texto = textoBase;
+  if (refs?.length) {
+    texto = await comMarcasDeCarro(t, refs, String(msg?.text ?? "").trim());
+    await fecharRef(t.userId, phone, marcaRef);
+  } else await esperarRefs(t.userId, phone);
 
   // A loja falou primeiro (ou já atende esta pessoa à mão): o lead nasce em
   // atendimento humano e o pipeline só guarda a mensagem. Sem conseguir ler o
@@ -488,11 +548,6 @@ const semAcento = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLo
 async function carroPelaLegenda(t: TenantIg, mediaId: string): Promise<any | null> {
   const legenda = await legendaDoPost(mediaId, t.creds, t.rede);
   if (!legenda) return null;
-  const txt = semAcento(legenda);
-  const precosNaLegenda = new Set(
-    [...legenda.matchAll(/R\$\s*([\d.]+)(?:,\d{2})?/g)].map((m) => Number(m[1].replace(/\./g, ""))).filter((n) => n > 1000),
-  );
-
   const { data: estoque } = await supabaseAdmin
     .from("veiculos")
     .select("id, marca, modelo, ano, ano_modelo, preco_sugerido, quilometragem_estimada, status_venda")
@@ -500,7 +555,20 @@ async function carroPelaLegenda(t: TenantIg, mediaId: string): Promise<any | nul
     .eq("status_venda", "DISPONIVEL")
     .limit(300);
 
-  const pontuados = (estoque ?? []).map((v: any) => {
+  const pontuados = pontuarPelaLegenda(legenda, estoque ?? []);
+
+  // Empate no topo = legenda ambígua (dois Civic 2019 sem preço): melhor genérico que errado.
+  if (!pontuados.length || (pontuados[1] && pontuados[1].score === pontuados[0].score)) return null;
+  console.log(`🔎 [${t.rede}] post ${mediaId} → carro ${pontuados[0].v.id} pela legenda (score ${pontuados[0].score})`);
+  return pontuados[0].v;
+}
+
+function pontuarPelaLegenda(legenda: string, estoque: any[]): { v: any; score: number }[] {
+  const txt = semAcento(legenda);
+  const precosNaLegenda = new Set(
+    [...legenda.matchAll(/R\$\s*([\d.]+)(?:,\d{2})?/g)].map((m) => Number(m[1].replace(/\./g, ""))).filter((n) => n > 1000),
+  );
+  return estoque.map((v: any) => {
     const palavras = (s: string) => semAcento(s).split(/[^a-z0-9-]+/).filter((w) => w.length >= 3);
     const modelo = palavras(cleanModelo(String(v.modelo ?? "")) || String(v.modelo ?? ""));
     // O nome do carro ("civic", "onix") tem que estar na legenda. Versão sozinha
@@ -513,11 +581,6 @@ async function carroPelaLegenda(t: TenantIg, mediaId: string): Promise<any | nul
     if (precosNaLegenda.has(Math.round(Number(v.preco_sugerido)))) score += 200;
     return { v, score };
   }).filter((p) => p.score > 0).sort((a, b) => b.score - a.score);
-
-  // Empate no topo = legenda ambígua (dois Civic 2019 sem preço): melhor genérico que errado.
-  if (!pontuados.length || (pontuados[1] && pontuados[1].score === pontuados[0].score)) return null;
-  console.log(`🔎 [${t.rede}] post ${mediaId} → carro ${pontuados[0].v.id} pela legenda (score ${pontuados[0].score})`);
-  return pontuados[0].v;
 }
 
 /** Carro do post: marketing_posts (postado pelo AutoZap) ou, se não achar, pela legenda. */
