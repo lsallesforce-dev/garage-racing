@@ -5237,7 +5237,11 @@ Responda apenas com o JSON, sem markdown.`;
         // Já fez essa pergunta na mensagem anterior: repetir não ajuda ninguém.
         const jaPerguntouQualCarro =
           /qual carro do nosso estoque voc[êe] t[áa] procurando/i.test(ultimaMsgAgenteSozinha);
-        if (lista.length === 1 && !clientePediu(lista[0]) && !jaPerguntouQualCarro) {
+        // Post/story no direct: o cliente apontou o carro sem escrever o nome dele. E
+        // com o carro do post vendido, oferecer uma opção é o esperado.
+        const veioDoPost = vendidosDosPosts.length > 0 || carrosDosPosts.some((v) =>
+          (strip(v.modelo ?? "").split(/\s+/).find((w) => w.length >= 3) ?? "") === lista[0]);
+        if (lista.length === 1 && !clientePediu(lista[0]) && !veioDoPost && !jaPerguntouQualCarro) {
           console.warn(`🥅 [Guarda anti-chute] Lead sem carro definido recebeu oferta NÃO pedida do modelo "${lista[0]}". Resposta trocada por pergunta + vínculo desfeito.`);
           aiResponse = "Pra eu te passar os detalhes certinhos, me conta: qual carro do nosso estoque você tá procurando?";
           if (lead?.id) {
