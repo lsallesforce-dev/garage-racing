@@ -30,6 +30,7 @@ import {
 } from "@/lib/instagram";
 import { refsDaMensagem, contextoDaRef, separarLinks, carroTemLink, type RefMidia } from "@/lib/post-direct";
 import { lojaFalouAntes, ehEcoAutomatico, turnosRapidosSeguidos, ROBO_TURNOS } from "@/lib/instagram-regras";
+import { capturarFotosDireto } from "@/lib/midia-direto";
 
 interface TenantIg {
   userId: string;
@@ -111,7 +112,7 @@ export function conteudoDaMensagem(msg: any, rede: RedeSocial): { texto: string;
  * atendimento humano quando a pessoa responder. Não cria lead aqui: a loja
  * falando com um amigo que nunca responde não pode aparecer no Chat.
  */
-async function tratarEco(t: TenantIg, ev: any): Promise<void> {
+async function tratarEco(t: TenantIg, ev: any, pendentes: Promise<void>[]): Promise<void> {
   const mid: string | null = ev?.message?.mid ?? null;
   const cliente = String(ev?.recipient?.id ?? "");
   if (!cliente) return;
@@ -147,17 +148,24 @@ async function tratarEco(t: TenantIg, ev: any): Promise<void> {
     }
 
     const texto = String(ev?.message?.text ?? "").trim();
-    await Promise.all([
+    const [{ data: gravada }] = await Promise.all([
       supabaseAdmin.from("mensagens").insert({
         lead_id: leadId,
         content: texto || `[mídia enviada pelo ${t.rede === "facebook" ? "Messenger" : "Instagram"}]`,
         remetente: "agente",
         enviado_por_humano: true,
-      }),
+      }).select("id").limit(1),
       supabaseAdmin.from("leads")
         .update({ em_atendimento_humano: true, updated_at: new Date().toISOString() })
         .eq("id", leadId),
     ]);
+    // Foto que a loja mandou pelo app. Não é esperada aqui: o eco aberto segura a
+    // mensagem seguinte do cliente.
+    const fotos = gravada?.[0]?.id ? capturarFotosDireto(t.userId, ev?.message) : null;
+    if (fotos) {
+      fotos.vincular(gravada![0].id, leadId);
+      pendentes.push(fotos.fim());
+    }
     console.log(`🙋 [${t.rede}] lojista respondeu pelo app — lead ${leadId} em atendimento humano`);
   } finally {
     await fecharEco(t.userId, waId, marca);
@@ -300,10 +308,10 @@ async function comContextoDoCarro(t: TenantIg, refs: RefMidia[], textoCliente: s
   return { texto: [...blocos, textoCliente].filter(Boolean).join("\n"), focoId };
 }
 
-async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
+async function tratarMensagem(t: TenantIg, ev: any, pendentes: Promise<void>[]): Promise<void> {
   const msg = ev?.message;
   if (!msg || msg.is_deleted) return;          // leitura, reação, postback, apagada
-  if (msg.is_echo) return tratarEco(t, ev);
+  if (msg.is_echo) return tratarEco(t, ev, pendentes);
 
   const igsid = String(ev?.sender?.id ?? "");
   if (!igsid || igsid === t.creds.igId || igsid === t.creds.pageId) return;
@@ -421,6 +429,9 @@ async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
   const idadeMs = ev?.timestamp ? Date.now() - Number(ev.timestamp) : 0;
   const atrasada = Number.isFinite(idadeMs) && idadeMs > 15 * 60 * 1000;
 
+  // Baixa em paralelo; a foto entra na linha da mensagem depois que ela existir.
+  const fotos = capturarFotosDireto(t.userId, msg);
+
   const job: WhatsAppJobPayload = {
     phone,
     rawMessage: texto,
@@ -432,6 +443,7 @@ async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
     igCreds: t.creds,
     igPerfil,
     ...(!iaLigada || !allowed || atrasada ? { skipSend: true } : {}),
+    ...(fotos ? { aoGravarMensagem: fotos.vincular } : {}),
   };
 
   const ESPERAS = [0, 3_000, 15_000];
@@ -440,11 +452,13 @@ async function tratarMensagem(t: TenantIg, ev: any): Promise<void> {
     if (ESPERAS[i] > 0) await new Promise((r) => setTimeout(r, ESPERAS[i]));
     try {
       await processWhatsAppMessage(job);
+      if (fotos) pendentes.push(fotos.fim());
       return;
     } catch (e) {
       ultimoErro = e;
     }
   }
+  if (fotos) pendentes.push(fotos.fim());
   await logWebhookError({ tenantUserId: t.userId, phone, messageId: mid, etapa: `processamento_${t.rede}`, erro: ultimoErro });
 }
 
@@ -710,6 +724,7 @@ export async function tratarComentario(t: TenantIg, c: IgComentario & { parentId
 
 /** Processa um payload do objeto "instagram". Nunca lança. */
 export async function processarWebhookInstagram(payload: any): Promise<void> {
+  const pendentes: Promise<void>[] = [];
   for (const entry of payload?.entry ?? []) {
     try {
       // Uma linha por entrega: sem isto não dá pra separar "a Meta não mandou"
@@ -724,7 +739,7 @@ export async function processarWebhookInstagram(payload: any): Promise<void> {
         console.warn(`⚠️ [Instagram] nenhum tenant para a conta ${entry?.id}`);
         continue;
       }
-      for (const ev of entry?.messaging ?? []) await tratarMensagem(t, ev);
+      for (const ev of entry?.messaging ?? []) await tratarMensagem(t, ev, pendentes);
       for (const ch of entry?.changes ?? []) {
         if (ch?.field !== "comments") continue;
         const val = ch.value ?? {};
@@ -743,6 +758,7 @@ export async function processarWebhookInstagram(payload: any): Promise<void> {
       await logWebhookError({ tenantUserId: null, etapa: "webhook_instagram", erro: e }).catch(() => {});
     }
   }
+  await Promise.allSettled(pendentes);
 }
 
 /**
@@ -751,6 +767,7 @@ export async function processarWebhookInstagram(payload: any): Promise<void> {
  * O leadgen também chega como "page" — a rota trata esse antes de chamar aqui.
  */
 export async function processarWebhookFacebook(payload: any): Promise<void> {
+  const pendentes: Promise<void>[] = [];
   for (const entry of payload?.entry ?? []) {
     try {
       const evs: any[] = entry?.messaging ?? [];
@@ -762,7 +779,7 @@ export async function processarWebhookFacebook(payload: any): Promise<void> {
         console.warn(`⚠️ [Facebook] nenhum tenant para a página ${entry?.id}`);
         continue;
       }
-      for (const ev of evs) await tratarMensagem(t, ev);
+      for (const ev of evs) await tratarMensagem(t, ev, pendentes);
       for (const ch of feed) {
         const val = ch.value ?? {};
         // `feed` traz post, curtida, edição... Só interessa comentário novo.
@@ -786,6 +803,7 @@ export async function processarWebhookFacebook(payload: any): Promise<void> {
       await logWebhookError({ tenantUserId: null, etapa: "webhook_facebook", erro: e }).catch(() => {});
     }
   }
+  await Promise.allSettled(pendentes);
 }
 
 // ─── Varredura (cron) ─────────────────────────────────────────────────────────

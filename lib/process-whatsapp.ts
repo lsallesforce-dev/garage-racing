@@ -48,6 +48,7 @@ import { logWebhookError } from "@/lib/error-log";
 import { lerAcoes, compararDecisoes, registrarShadow } from "@/lib/shadow-acoes";
 import { getCachedHistory, cacheHistory, invalidateHistory, appendHistory, circuitIsOpen, circuitRecordFailure, circuitRecordSuccess, acquireLeadLock, releaseLeadLock, setTrocaStandby, isTrocaStandby, clearTrocaStandby, gerenteNaJanela, enfileirarAlertaGerente, retirarAlertasGerente, marcarNaoRespondidas, lerNaoRespondidas, limparNaoRespondidas } from "@/lib/redis";
 import { Vehicle } from "@/types/vehicle";
+import { ehMidiaDireto } from "@/lib/midia-chat";
 
 type Temperatura = "FRIO" | "MORNO" | "QUENTE";
 
@@ -254,6 +255,8 @@ export interface WhatsAppJobPayload {
   audioUrl?: string;
   audioMediaKey?: string;
   audioMediaId?: string;  // Meta Cloud API: media ID para resolver via Graph API
+  /** Chamado quando a mensagem do cliente foi gravada (anexo de mídia do direct). Não é esperado. */
+  aoGravarMensagem?: (mensagemId: string, leadId: string) => void;
   imageThumbnail?: string; // base64 JPEG thumbnail de foto enviada pelo cliente (fallback se a decriptação da foto original falhar)
   imageUrl?: string;       // URL criptografada da foto original enviada pelo cliente (Avisa/Baileys)
   imageMediaKey?: string;  // chave de decriptação da foto original
@@ -2406,6 +2409,7 @@ Responda apenas com o JSON, sem markdown.`;
       } : {}),
     }).select("id").single();
     mensagemUsuarioId = msgUsuarioInserida?.id ?? null;
+    if (mensagemUsuarioId) job.aoGravarMensagem?.(mensagemUsuarioId, lead.id);
   }
 
   // ── Lock por lead — impede processamento concorrente em múltiplas instâncias ──
@@ -2640,9 +2644,10 @@ Responda apenas com o JSON, sem markdown.`;
         return data ?? [];
       };
       let depois = minha ? await agenteDepois() : [];
-      if (depois.length > 0 && depois.every((m) => m.media_url)) {
+      const emEnvio = (m: { media_url: string | null }) => !!m.media_url && !ehMidiaDireto(m.media_url);
+      if (depois.length > 0 && depois.every(emEnvio)) {
         console.log(`⏳ [Rajada] Mensagem de ${phone} chegou no meio de um envio de mídia — espero o envio terminar pra responder.`);
-        for (let i = 0; i < 12 && depois.every((m) => m.media_url); i++) {
+        for (let i = 0; i < 12 && depois.every(emEnvio); i++) {
           await new Promise((r) => setTimeout(r, 5000));
           depois = await agenteDepois();
         }

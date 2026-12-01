@@ -19,7 +19,9 @@ const BUCKET = "fotos-clientes";
 
 export async function GET(req: NextRequest, { params }: { params: Promise<{ path: string[] }> }) {
   const { path } = await params;
-  if (path.length < 2) {
+  // Exatamente tenant/lead/arquivo, sem "..", barra codificada etc.: o lead
+  // conferido abaixo tem que ser o da pasta que será lida.
+  if (path.length !== 3 || !path.every((p) => /^[\w-]+(\.\w+)?$/.test(p))) {
     return NextResponse.json({ error: "Caminho inválido" }, { status: 400 });
   }
   const [, leadId] = path; // [tenantUserId, leadId, arquivo]

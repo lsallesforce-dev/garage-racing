@@ -6,9 +6,11 @@ import Link from "next/link";
 import { supabase } from "@/lib/supabase";
 import { useUserRole } from "@/components/SidebarWrapper";
 import { origemCfg } from "@/lib/origens";
+import { fotosDoDireto, textoSemAvisoDeFoto, temMarcaDeCarro, partesDoTexto } from "@/lib/midia-chat";
+import type { CarroDaMarca } from "@/lib/post-direct";
 import {
   Send, MessageSquare, Phone, Bot, ArrowLeft,
-  Search, User, Zap, ChevronDown, Trash2, Kanban, X, Mic,
+  Search, User, Zap, ChevronDown, Trash2, Kanban, X, Mic, Car,
 } from "lucide-react";
 
 type UltimaMensagem = {
@@ -311,6 +313,22 @@ function CentralChatInner() {
     setCarregandoMais(false);
   };
 
+  // Carros do tenant, só pra transformar a marca "#COD" do link em cartão.
+  const [carros, setCarros] = useState<CarroDaMarca[]>([]);
+  const temMarca = mensagens.some((m) => temMarcaDeCarro(m.content));
+  useEffect(() => {
+    if (!temMarca || !effectiveUserId) return;
+    let ativo = true;
+    (async () => {
+      const { data } = await supabase
+        .from("veiculos")
+        .select("id, marca, modelo, ano, ano_modelo")
+        .eq("user_id", effectiveUserId);
+      if (ativo && data) setCarros(data as CarroDaMarca[]);
+    })();
+    return () => { ativo = false; };
+  }, [temMarca, effectiveUserId, selectedLead?.id]);
+
   const carregarMensagens = useCallback(async (leadId: string, opts?: { silent?: boolean }) => {
     if (!opts?.silent) setLoadingMsgs(true);
     const { data } = await supabase
@@ -322,7 +340,8 @@ function CentralChatInner() {
       // Evita rerender desnecessário se nada mudou (poll comparando IDs)
       setMensagens((prev) => {
         const nova = data as Mensagem[];
-        if (prev.length === nova.length && prev.every((m, i) => m.id === nova[i].id)) {
+        // A foto do direct entra na linha depois dela: media_url também conta.
+        if (prev.length === nova.length && prev.every((m, i) => m.id === nova[i].id && m.media_url === nova[i].media_url)) {
           return prev;
         }
         return nova;
@@ -987,6 +1006,8 @@ function CentralChatInner() {
               </div>
             ) : mensagens.map((msg) => {
               const isAgente = msg.remetente === "agente";
+              const fotosDirect = fotosDoDireto(msg);
+              const texto = fotosDirect.length ? textoSemAvisoDeFoto(msg.content) : msg.content;
               return (
                 <div key={msg.id} className={`flex ${isAgente ? "justify-end" : "justify-start"}`}>
                   <div className={`max-w-[85%] sm:max-w-[70%] flex flex-col gap-1 ${isAgente ? "items-end" : "items-start"}`}>
@@ -1011,6 +1032,18 @@ function CentralChatInner() {
                         preload="metadata"
                       />
                     ) : (
+                      <>
+                      {fotosDirect.map((url) => (
+                        <img
+                          key={url}
+                          src={url}
+                          alt={isAgente ? "Foto enviada pela loja" : "Foto enviada pelo cliente"}
+                          className="max-w-[260px] max-h-[300px] object-cover rounded-2xl shadow-md cursor-zoom-in hover:opacity-95 transition-opacity"
+                          loading="lazy"
+                          onClick={() => setImagemAmpliada(url)}
+                        />
+                      ))}
+                      {(texto || !fotosDirect.length) && (
                       <div className={`px-4 py-3 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap ${
                         isAgente
                           ? "bg-slate-900 text-white rounded-br-sm"
@@ -1024,11 +1057,23 @@ function CentralChatInner() {
                             <Mic size={10} /> enviado como áudio
                           </span>
                         )}
-                        {msg.content}
+                        {partesDoTexto(texto, carros).map((parte, i) => parte.tipo === "carro" ? (
+                          <div key={i} className="flex items-center gap-2 my-1 px-3 py-2 rounded-xl bg-gray-100 text-gray-900 border border-gray-200 whitespace-normal">
+                            <Car size={16} className="flex-shrink-0 text-red-600" />
+                            <span className="flex flex-col">
+                              <span className="text-[10px] text-gray-500">Veículo do link</span>
+                              <span className="font-bold">{parte.nome}</span>
+                            </span>
+                          </div>
+                        ) : (
+                          <span key={i} className="block">{parte.texto}</span>
+                        ))}
                       </div>
+                      )}
+                      </>
                     )}
                     {/* caption da foto (se houver) */}
-                    {msg.media_url && msg.content && (
+                    {msg.media_url && msg.media_tipo && msg.content && (
                       <div className="text-[11px] text-gray-500 px-1 max-w-[260px] truncate">{msg.content}</div>
                     )}
                     <div className="flex items-center gap-1.5 px-1">
