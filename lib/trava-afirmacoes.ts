@@ -282,6 +282,184 @@ export function carroApresentado(resposta: string, estoque: CarroEstoque[]): str
   return batem.length === 1 ? batem[0].id : null;
 }
 
+// ─── 8. "Zero km" / "pouco rodado" só com km que sustente ───────────────────
+// Caso real (APROVE, direct, 01/12): "o LT Turbo 2025 é zero praticamente" com
+// quilometragem_estimada = 51.966. Mesma resolução de carro da trava 3 (modelo
+// citado na frase → carros desse modelo), mais versão/ano quando a frase não
+// diz o modelo; sem pista, o carro em foco.
+const VERBO_KM = "(?:(?:esta com|ta com|anda com|conta com|e|sao|esta|estao|ta|fica|ficou|anda|parece|veio|tem|possui|apresenta|com)\\s+)?(?:(?:um|uma|muito|bem|super)\\s+)?(?:(?:carro|veiculo)\\s+)?";
+const RE_ALEGA_KM = new RegExp(
+  `${VERBO_KM}(?:` +
+  `(?<zero>zero\\s*-?\\s*km|(?<![\\d.,])0\\s*km|(?:um\\s+)?carro\\s+zero)(?:\\s+praticamente)?` +
+  `|(?<perto>zero\\s+praticamente|praticamente\\s+(?:zero|novo(?:zinh[oa])?)(?:\\s*km)?|quase\\s+(?:zero|novo)(?:\\s*km)?|semi-?\\s*zero)` +
+  `|(?<pouco>(?:muito\\s+|bem\\s+|super\\s+)?pouc[oa]s?\\s+(?:rodad[oa]s?|usad[oa]s?|uso|km|quilometragem|rodagem)|pouquissim[oa]\\s+(?:uso|rodad\\w+|km|quilometragem)|baix(?:o|a|issim[oa])\\s+(?:km|quilometragem|rodagem)|(?:km|quilometragem|rodagem)\\s+(?:muito\\s+)?baix(?:a|o|issim[oa])|rodou\\s+pouco|quase\\s+sem\\s+uso)` +
+  `)\\b`, "g");
+/** Outro assunto: "entrada zero", "IPVA zero", "interior zero km", "zero detalhes". */
+const RE_ZERO_OUTRO = /\b(?:entrada|taxa|taxas|ipva|juros|detalhes?|arranh\w+|risc\w+|amassad\w+|burocracia|custo|multas?|debitos?|pendenc\w+|desconto|parcelas?|tarifa|iof|tac|pneus?|bateria|interior|bancos?|estofad\w+|painel|motor|som|pintura|lataria|volante|suspensao|freios?|transmissao|cambio|ar condicionado|multimidia|couro|retoques?)\b/;
+const RE_NEGA_KM = /\b(?:nao|nunca|sem|jamais|nem|longe de|dificil|improvavel)\b/;
+const RE_HIPOTESE_KM = /\b(?:procur\w+|busc\w+|quer\w*|queria|prefer\w+|interess\w+|se voce|caso|igual|parecid\w+|tipo|voce (?:disse|falou)|pergunt\w+|pedi\w*)\b/;
+const RE_DO_CLIENTE_KM = /\b(?:seu|sua|seus|suas|teu|tua|meu|minha)\b/;
+const FEMININOS = new Set(["strada", "saveiro", "hilux", "ranger", "s10", "frontier", "montana", "toro", "amarok", "kombi", "master", "spin", "sprinter"]);
+
+type CarroKm = CarroEstoque & { versao?: string | null };
+const kmDe = (v: CarroEstoque) => (v.quilometragem_estimada == null ? null : Number(v.quilometragem_estimada));
+const fmtKm = (n: number) => n.toLocaleString("pt-BR");
+
+/** O cadastro sustenta a alegação? zero: ≤100 km · "praticamente zero/novo": ≤1.000 km ·
+ *  pouco rodado: ≤8.000 km por ano de uso (mín. 1 ano) e ≤50.000 km no total. Descrição da loja vale. */
+function kmSustenta(tipo: "zero" | "perto" | "pouco", v: CarroEstoque, lojaDiz: boolean, anoAtual: number): boolean {
+  if (lojaDiz) return true;
+  const km = kmDe(v);
+  if (km == null) return false;
+  if (tipo === "zero") return km <= 100;
+  if (tipo === "perto") return km <= 1000;
+  const idade = Math.max(1, anoAtual - Number(v.ano_modelo || v.ano || anoAtual));
+  return km <= Math.min(50000, 8000 * idade);
+}
+
+/** Carros de que o TRECHO fala. Modelo: o do trecho; sem modelo, o da frase inteira. Versão/ano separam os carros. `multi` = citou mais de um modelo. */
+function carrosDaFrase(frase: string, trecho: string, estoque: CarroKm[], foco: CarroKm | null): { cars: CarroKm[]; multi: boolean } {
+  const modelosEm = (t: string) => {
+    const ws = new Set(palavrasDe(t)); const out = new Map<string, CarroKm[]>();
+    for (const v of estoque) { const m = nomeModelo(v.modelo); if (m.length >= 2 && ws.has(m)) out.set(m, [...(out.get(m) ?? []), v]); }
+    return out;
+  };
+  const noTrecho = modelosEm(trecho);
+  const doModelo = noTrecho.size ? noTrecho : modelosEm(frase);
+  const tw = new Set(palavrasDe(trecho));
+  const anos = [...trecho.matchAll(/\b(19[89]\d|20[0-3]\d)\b/g)].map((m) => Number(m[1]));
+  const temAno = (v: CarroKm) => anos.includes(Number(v.ano)) || anos.includes(Number(v.ano_modelo));
+  if (doModelo.size >= 2) return { cars: [...doModelo.values()].flat(), multi: true };
+  const pool = doModelo.size === 1 ? [...doModelo.values()][0] : estoque;
+  const pontos = (v: CarroKm) =>
+    semAcento(`${v.versao ?? ""} ${v.modelo ?? ""}`).split(/[^a-z0-9]+/).filter((w, i, a) => w.length >= 2 && !GENERICAS.has(w) && !/^\d+$/.test(w) && a.indexOf(w) === i && w !== nomeModelo(v.modelo)).filter((w) => tw.has(w)).length
+    + (temAno(v) ? 1 : 0);
+  const ps = pool.map((v) => ({ v, p: pontos(v) }));
+  const top = Math.max(0, ...ps.map((x) => x.p));
+  let cars = top > 0 ? ps.filter((x) => x.p === top).map((x) => x.v) : doModelo.size === 1 ? pool : [];
+  if (foco && (!cars.length || cars.some((v) => v.id === foco.id))) cars = [foco];
+  return { cars, multi: false };
+}
+
+/**
+ * Tira da resposta "zero km / pouco rodado" que o cadastro não confirma. Reescreve com
+ * o km real do carro certo; sem km (ou vários carros na frase), só remove a alegação.
+ */
+export function travaKmAfirmado(p: {
+  resposta: string; clienteAgora: string; estoque: CarroKm[]; foco: CarroKm | null; textosDaLoja: string[]; anoAtual?: number;
+}): ResultadoTrava | null {
+  const anoAtual = p.anoAtual ?? new Date().getFullYear();
+  const loja = p.textosDaLoja.map(semAcento);
+  const lojaFirma = (tipo: "zero" | "perto" | "pouco") => loja.some((t) => frases(t).some((s) => {
+    if (/\?|\b(?:vou|confirmar|verificar|nao sei)\b/.test(s)) return false;
+    RE_ALEGA_KM.lastIndex = 0;
+    const m = RE_ALEGA_KM.exec(s);
+    return !!m && !RE_NEGA_KM.test(s.slice(Math.max(0, m.index - 25), m.index)) && (tipo === "pouco" || !!m.groups?.zero || !!m.groups?.perto);
+  }));
+  const vende = (v: CarroKm) => !v.status_venda || v.status_venda === "DISPONIVEL";
+  const estoque = p.estoque.filter(vende).length ? p.estoque.filter(vende) : p.estoque;
+  const ponto = (s: string) => (/[.!?]\s*$/.test(s) ? s : s + ".");
+
+  let mexeu = false, semKm = false;
+  const ficam: { f: string; sep: string }[] = [];
+  for (const pt of partes(p.resposta)) {
+    const { f } = pt;
+    const n = semAcento(f);
+    RE_ALEGA_KM.lastIndex = 0;
+    const m = !/\?\s*$/.test(f) && !RE_DO_CLIENTE_KM.test(n) ? RE_ALEGA_KM.exec(n) : null;
+    if (!m) { ficam.push(pt); continue; }
+    const a = m.index, b = a + m[0].length;
+    const antes = n.slice(0, a);
+    const clausula = antes.split(/[.,;:!?]/).pop() ?? "";
+    // Outro assunto, negação ("não temos"), hipótese ("procura zero km?"): não é afirmação sobre o carro.
+    if (RE_NEGA_KM.test(clausula) || RE_HIPOTESE_KM.test(clausula) || /\b(?:nao|nem)\s+(?:temos|tem|tenho|trabalhamos|ha)\b/.test(n)
+      || RE_ZERO_OUTRO.test(antes.slice(-30)) || (m.groups?.zero && RE_ZERO_OUTRO.test(n.slice(b, b + 12)))) { ficam.push(pt); continue; }
+    const tipo = m.groups?.zero ? "zero" : m.groups?.perto ? "perto" : "pouco";
+    const relativo = /^[\s,]*(?:pra|para|pela|pro|pelo)\s+(?:a\s+|o\s+|um\s+)?(?:idade|ano|carro)/.test(n.slice(b));
+
+    // Trecho = a oração da alegação ("e o LT Turbo 2025 é zero praticamente").
+    const f0 = f.slice(0, a);
+    const ultimaDivisao = [...antes.matchAll(/(?:,\s*(?:e\s+)?|;\s*|\s+(?:e|mas)\s+)/g)].pop();
+    const { cars: carsTodos, multi: multiFrase } = carrosDaFrase(n, n, estoque, p.foco);
+    const corte = !multiFrase && ultimaDivisao ? ultimaDivisao.index! + ultimaDivisao[0].length : 0;
+    const head = f0.slice(0, corte), subj = f0.slice(corte);
+    const { cars, multi } = multiFrase ? { cars: carsTodos, multi: true } : carrosDaFrase(n, semAcento(subj + m[0]), estoque, p.foco);
+    if (!cars.length) { ficam.push(pt); continue; } // não sei de que carro fala: não mexo
+    const sustentada = cars.every((v) => {
+      if (kmSustenta(tipo, v, p.foco?.id === v.id && lojaFirma(tipo), anoAtual)) return true;
+      // "rodou pouco pra idade": relativo, vale a média por ano sem o teto absoluto.
+      const km = kmDe(v);
+      return tipo === "pouco" && relativo && km != null && km <= 8000 * Math.max(1, anoAtual - Number(v.ano_modelo || v.ano || anoAtual));
+    });
+    if (sustentada) { ficam.push(pt); continue; }
+
+    mexeu = true;
+    const kms = new Set(cars.map(kmDe));
+    const km = !multi && kms.size === 1 ? [...kms][0] : null;
+    const carro = km != null && km > 0 ? cars[0] : null;
+    const fim = f.slice(b);
+    const resto = fim.replace(/^[\s,;]+(?:e\s+)?/, "").trim();
+    const fimSoPonto = !resto.replace(/[.!]/g, "").trim();
+    const sujeitoCurto = semAcento(subj).split(/\s+/).filter(Boolean).length <= 7 && !/R\$|\bkm\b|\d{2,3}\.\d{3}|\d{5}/i.test(subj);
+    const soConector = !subj.trim();
+
+    // "compensa pelo baixo km e ser completo": a alegação é complemento, não predicado.
+    const comVerbo = /^(?:esta com|ta com|anda com|conta com|e|sao|esta|estao|ta|fica|ficou|anda|parece|veio|tem|possui|apresenta)\s|^rodou/.test(n.slice(a));
+    const complemento = !comVerbo && /\b(?:pel[oa]s?|por|de|com|em|n[oa]s?|d[oa]s?|ao|a|o|um|uma|seu|sua|esse|essa)\s*$/.test(antes);
+    if (complemento && /R\$/.test(f)) {
+      const sem = f0.replace(/\s+(?:pel[oa]s?|por|de|com|em|n[oa]s?|d[oa]s?|ao|a|o|um|uma|seu|sua|esse|essa)\s*$/i, "").replace(/[\s,;]*(?:\b(?:e|mas)\b[\s,]*)?$/i, "");
+      ficam.push({ f: `${sem}${/^\s*[.!,;]/.test(fim) || !fim.trim() ? "" : " "}${fim.replace(/^\s+/, "")}`.replace(/\s+([.,!;])/g, "$1").trim(), sep: pt.sep });
+      continue;
+    }
+    if (complemento) {
+      // Sem preço na frase: vira o fato do cadastro (ou sai, avisando que confirma).
+      if (carro) {
+        const nome = exibe(carro.modelo).replace(/^([A-ZÀ-Ú])([A-ZÀ-Ú]{3,})$/, (_x, c, r) => c + r.toLowerCase());
+        const ano = carro.ano_modelo || carro.ano;
+        ficam.push({ f: `${FEMININOS.has(semAcento(nome)) ? "A" : "O"} ${nome}${ano ? ` ${ano}` : ""} tem ${fmtKm(km!)} km${/[!]\s*$/.test(f) ? "!" : "."}`, sep: pt.sep });
+      } else semKm = true;
+      continue;
+    }
+    if (sujeitoCurto && !(soConector && corte > 0)) {
+      // A oração inteira é "<sujeito> é zero km": vira o fato do cadastro, ou sai.
+      const headLimpa = head.replace(/[\s,;]*(?:\b(?:e|mas)\b[\s,]*)?$/i, "");
+      const liga = /(?:\b(?:e|mas)\b\s*|[;])\s*$/i.test(head);
+      if (carro) {
+        const nome = exibe(carro.modelo).replace(/^([A-ZÀ-Ú])([A-ZÀ-Ú]{3,})$/, (_x, c, r) => c + r.toLowerCase());
+        const fem = FEMININOS.has(semAcento(nome));
+        const ano = carro.ano_modelo || carro.ano;
+        const jaTemKm = /\d\s*(?:mil\s*)?km\b/i.test(fim);
+        const inline = !headLimpa || liga || headLimpa.split(/\s+/).length <= 2;
+        const art = inline && headLimpa ? (fem ? "a" : "o") : (fem ? "A" : "O");
+        const sujeito = `${art} ${nome}${ano ? ` ${ano}` : ""}`;
+        const dado = jaTemKm ? `tem ${resto.replace(/^com\s+/i, "")}` : fimSoPonto ? `tem ${fmtKm(km!)} km${resto.match(/[.!]+$/)?.[0] ?? "."}` : `tem ${fmtKm(km!)} km${/^\s*[,;]/.test(fim) ? "," : /^\s*e\s/i.test(fim) ? " e" : ""} ${resto}`;
+        const oracao = `${sujeito} ${dado}`.replace(/\s+([.,!])/g, "$1");
+        if (!inline) { ficam.push({ f: ponto(headLimpa), sep: " " }, { f: oracao, sep: pt.sep }); }
+        else ficam.push({ f: `${head}${oracao}`, sep: pt.sep });
+      } else {
+        semKm = true;
+        const sobra = headLimpa ? headLimpa + (fimSoPonto || /^\s*[,.;!]/.test(fim) ? fim.replace(/^[\s,;]+/, "") : " " + resto) : resto.replace(/^./, (c) => c.toUpperCase());
+        if (headLimpa ? true : sobra.replace(/[.!]/g, "").trim().length >= 8) ficam.push({ f: ponto(sobra.trim()), sep: pt.sep });
+      }
+      continue;
+    }
+    // Alegação solta numa frase com preço etc.: sai só ela.
+    const ini2 = f0.replace(/[\s,;]*(?:\b(?:e|mas|porem)\b[\s,]*)?$/i, "");
+    let nova = `${ini2}${/^\s*[.!,;]/.test(fim) || !fim.trim() ? "" : " "}${fim.replace(/^\s+/, "")}`.replace(/\s+([.,!;])/g, "$1").trim();
+    if (carro && km != null && !/\d\s*(?:mil\s*)?km\b/i.test(nova)) nova = nova.replace(/\s*([.!]?)\s*$/, `, com ${fmtKm(km)} km$1`);
+    ficam.push({ f: nova, sep: pt.sep });
+  }
+  if (!mexeu) return null;
+  let corpo = ficam.filter((x) => /[a-zà-ú]{2}/i.test(x.f));
+  const consulta = semKm || !corpo.length;
+  if (consulta) {
+    const nova = { f: "Sobre a quilometragem, preciso confirmar aqui antes de te afirmar.", sep: " " };
+    const ult = corpo[corpo.length - 1];
+    corpo = ult && /\?\s*$/.test(ult.f) ? [...corpo.slice(0, -1), nova, ult] : [...corpo, nova];
+  }
+  return { resposta: junta(corpo), instrucao: consulta ? "Cliente quer saber a quilometragem do carro (zero/pouco rodado?). O cadastro não confirma." : null, motivo: "km" };
+}
+
 // ─── 7. Agente não é da cidade do cliente, e cidade não é nome ──────────────
 export function travaCidade(resposta: string, cidadeCliente: string | null): string | null {
   // "..., e sou de São Paulo capital." → o agente não é de lugar nenhum.

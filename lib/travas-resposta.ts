@@ -1,7 +1,7 @@
 // Todas as travas pós-Gemini do agente, na ordem em que rodam. Uma função só pra
 // que produção e replay testem o MESMO caminho (30/11: testei as travas soltas e
 // uma frase com dois preços passou em produção). Sem banco aqui: quem chama injeta.
-import { travaVistoriaIpva, travaCarroTrocado, carroApresentado, travaCidade } from "@/lib/trava-afirmacoes";
+import { travaVistoriaIpva, travaCarroTrocado, carroApresentado, travaCidade, travaKmAfirmado } from "@/lib/trava-afirmacoes";
 import { travaEstado } from "@/lib/trava-estado";
 import { travaAssunto, type CarroAssunto } from "@/lib/trava-assunto";
 import { travaOfertaMidia } from "@/lib/trava-oferta-midia";
@@ -106,6 +106,9 @@ export async function aplicarTravas(p: EntradaTravas): Promise<SaidaTravas> {
 
   const estado = travaEstado({ resposta: r, clienteAgora: p.clienteAgora, fatos: { ...(foco ?? {}), textosDaLoja } });
   if (estado) marca(`estado(${estado.motivo})`, estado.resposta, estado.instrucao);
+
+  const km = travaKmAfirmado({ resposta: r, clienteAgora: p.clienteAgora, estoque: p.estoque, foco: foco ?? doEstoque(focoId), textosDaLoja });
+  if (km) marca("km afirmado", km.resposta, km.instrucao);
 
   const presenca = travaPresenca({ resposta: r, clienteAgora: p.clienteAgora, clienteAntes: p.falas.filter((f) => f.role === "user").map((f) => f.texto) });
   if (presenca) marca("presença", presenca.resposta, presenca.instrucao);
