@@ -581,7 +581,12 @@ const DIRECT_LIBERADO_PELA_META = false;
 // então o direct chega. É onde se ensaia e grava o vídeo do App Review, e o
 // revisor da Meta precisa ver o convite pra responder no direct, não o WhatsApp.
 // Loja real fica de fora: o cliente responderia no direct e ninguém receberia.
-const TENANTS_COM_DIRECT_LIBERADO = new Set(["9e80d6e1-7ad9-4578-a848-1dd61fc36c9a"]);
+// APROVE liberada em 01/12/2026: instagram_manage_messages aprovada e direct real
+// recebido e respondido. Carmatti fica fora ate reconectar o Facebook.
+const TENANTS_COM_DIRECT_LIBERADO = new Set([
+  "9e80d6e1-7ad9-4578-a848-1dd61fc36c9a", // AutoZap (teste)
+  "223ad043-59a1-416f-aa78-83c74187f9f7", // APROVE
+]);
 
 /**
  * WhatsApp do agente escrito como telefone: "(17) 99188-8631". Era um wa.me com
