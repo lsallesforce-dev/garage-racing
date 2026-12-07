@@ -274,8 +274,8 @@ export function AvisoJanela({ info, ocupado, aoEnviarModelo }: {
 }) {
   return (
     <div className="mb-3 px-3 py-2 rounded-xl border bg-amber-50 border-amber-200 text-amber-800 text-[11px] space-y-2">
-      <p className="font-bold">O cliente não escreve há mais de 24h. Mensagem livre pelo WhatsApp da Meta não vai chegar.</p>
-      {info.modelos.length > 0 ? info.modelos.map((m) => (
+      <p className="font-bold">Envie a mensagem pelo WhatsApp: a Meta não permite responder depois de 24h.</p>
+      {info.modelos.length > 0 && info.modelos.map((m) => (
         <div key={m.nome} className="flex items-center gap-2">
           <p className="flex-1 min-w-0 italic">“{m.texto}”</p>
           <button
@@ -286,13 +286,7 @@ export function AvisoJanela({ info, ocupado, aoEnviarModelo }: {
             Enviar modelo
           </button>
         </div>
-      )) : (
-        <p>
-          {info.modelosIndisponiveis
-            ? "Não consegui consultar os modelos da conta agora."
-            : "A loja ainda não tem um modelo de retomada aprovado na Meta. Dá para esperar o cliente escrever ou falar com ele por ligação."}
-        </p>
-      )}
+      ))}
     </div>
   );
 }
