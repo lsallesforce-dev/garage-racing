@@ -71,6 +71,15 @@ export async function prepararArquivo(arquivo: File): Promise<File> {
   }
 }
 
+// Gravação do navegador não traz a duração no cabeçalho: pular pro fim faz o
+// player calcular, e aí volta pro começo.
+function acharDuracao(e: React.SyntheticEvent<HTMLAudioElement>) {
+  const a = e.currentTarget;
+  if (Number.isFinite(a.duration) && a.duration > 0) return;
+  a.addEventListener("timeupdate", () => { a.currentTime = 0; }, { once: true });
+  a.currentTime = 1e7;
+}
+
 export function PreviaAnexo({ arquivo, canal, aoFechar, aoEnviar }: {
   arquivo: File;
   canal: CanalEnvio;
@@ -104,7 +113,7 @@ export function PreviaAnexo({ arquivo, canal, aoFechar, aoEnviar }: {
       <div className="space-y-3">
         {url && arquivo.type.startsWith("image/") && <img src={url} alt="Prévia" className="max-h-64 mx-auto rounded-2xl" />}
         {url && arquivo.type.startsWith("video/") && <video src={url} controls className="max-h-64 mx-auto rounded-2xl" />}
-        {url && arquivo.type.startsWith("audio/") && <audio src={url} controls className="w-full" />}
+        {url && arquivo.type.startsWith("audio/") && <audio src={url} controls preload="metadata" onLoadedMetadata={acharDuracao} className="w-full" />}
         <div className="flex items-center gap-2 text-xs text-gray-500">
           <FileText size={14} className="flex-shrink-0" />
           <span className="truncate">{arquivo.name}</span>

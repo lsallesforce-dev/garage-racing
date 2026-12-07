@@ -1388,7 +1388,7 @@ function CentralChatInner() {
                         preload="metadata"
                       />
                     ) : !fotosDirect.length && msg.media_url && msg.media_tipo === "audio" ? (
-                      <audio src={msg.media_url} controls preload="none" className="max-w-[260px]" />
+                      <audio src={msg.media_url} controls preload="metadata" className="max-w-[260px]" />
                     ) : !fotosDirect.length && msg.media_url && msg.media_tipo === "documento" ? (
                       <a href={msg.media_url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-slate-900 text-white text-sm underline">
                         <FileText size={18} /> Abrir PDF

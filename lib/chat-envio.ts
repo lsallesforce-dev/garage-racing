@@ -61,7 +61,8 @@ const LIMITES: Record<CanalEnvio, Partial<Record<TipoAnexo, { mb: number; mimes:
   instagram: {
     foto: { mb: 8, mimes: ["image/jpeg", "image/png"] },
     video: { mb: 25, mimes: ["video/mp4"] },
-    audio: { mb: 15, mimes: ["audio/mp4", "audio/aac", "audio/wav"] },
+    // OGG é convertido pra M4A no servidor (lib/chat-audio.ts).
+    audio: { mb: 15, mimes: ["audio/mp4", "audio/aac", "audio/wav", "audio/ogg"] },
   },
   facebook: {
     foto: { mb: 8, mimes: ["image/jpeg", "image/png"] },

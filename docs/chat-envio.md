@@ -45,6 +45,8 @@ Corpo com 1 variável: `{{1}}` = loja. Com 2: `{{1}}` = primeiro nome do cliente
   O trecho gravado fica em `mensagens.citado_texto`.
 - **Transferir** (`POST /api/chat/transferir`, só dono): troca `leads.vendedor_id`, grava nota
   automática "transferido por X para Y" e manda push ao vendedor.
-- **Áudio**: gravação no navegador vira anexo (prévia + regra do canal). Chrome grava WebM,
-  que o WhatsApp recusa; Safari (M4A) e Firefox (Ogg) passam.
+- **Áudio**: gravação no navegador vira anexo (prévia + regra do canal) e o servidor converte
+  antes de enviar (`lib/chat-audio.ts`, ffmpeg-static): WhatsApp recebe OGG/Opus mono (nota de
+  voz), Instagram/Messenger M4A/AAC. O Chrome grava Opus em MP4 fragmentado, que a Meta recusa
+  (131053). Anexo comum (mp3, m4a de celular, ogg no WhatsApp) passa sem conversão.
 - Rascunho: localStorage por conversa e por modo (mensagem / nota).

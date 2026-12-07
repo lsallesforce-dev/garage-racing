@@ -2,13 +2,13 @@
 
 // Gravação pelo microfone do navegador. O resultado vira um File que segue o
 // caminho de anexo da etapa B (prévia + regra do canal). Não envia nada sozinho.
-// Formato: o navegador escolhe. Chrome grava WebM, que o WhatsApp NÃO aceita:
-// a prévia avisa e o envio é recusado (não há conversão no navegador).
+// Nenhum formato de gravação vai cru pro cliente: o servidor converte pro canal
+// (lib/chat-audio.ts).
 
 import { useEffect, useRef, useState } from "react";
 import { Mic, Square, X } from "lucide-react";
 
-const PREFERIDOS = ["audio/mp4", "audio/ogg;codecs=opus", "audio/webm;codecs=opus", "audio/webm"];
+const PREFERIDOS = ["audio/mp4;codecs=mp4a.40.2", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm;codecs=opus", "audio/webm"];
 
 function formatoSuportado(): string | undefined {
   if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) return undefined;
@@ -47,8 +47,10 @@ export function GravadorAudio({ aoTerminar, aoCancelar }: {
           const mime = rec.mimeType || tipo || "audio/webm";
           const blob = new Blob(partesRef.current, { type: mime });
           if (!blob.size) { setErro("Nada foi gravado. Tente de novo."); return; }
-          const ext = mime.includes("mp4") ? "m4a" : mime.includes("ogg") ? "ogg" : "webm";
-          aoTerminar(new File([blob], `audio-${Date.now()}.${ext}`, { type: mime }));
+          // WebM (navegador antigo) sobe rotulado como MP4, que o bucket aceita:
+          // o servidor reconhece pelo conteúdo e converte.
+          const ogg = mime.includes("ogg");
+          aoTerminar(new File([blob], `audio-${Date.now()}.${ogg ? "ogg" : "m4a"}`, { type: ogg ? "audio/ogg" : "audio/mp4" }));
         };
         rec.start(1000);
       } catch {

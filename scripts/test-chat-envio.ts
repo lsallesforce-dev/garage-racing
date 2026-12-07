@@ -17,6 +17,7 @@ test("anexo: tipo, formato e tamanho por canal", () => {
   assert.equal(regraAnexo("instagram", "application/pdf", MB).ok, false);
   assert.equal(regraAnexo("facebook", "application/pdf", MB).ok, true);
   assert.equal(regraAnexo("instagram", "audio/mpeg", MB).ok, false);
+  assert.equal(regraAnexo("instagram", "audio/ogg", MB).ok, true);
   assert.equal(regraAnexo("whatsapp_avisa", "text/html", MB).ok, false);
 });
 

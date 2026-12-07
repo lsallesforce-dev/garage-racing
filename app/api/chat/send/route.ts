@@ -4,6 +4,8 @@
 // o cliente nunca recebeu).
 
 import { NextRequest, NextResponse } from "next/server";
+import { randomUUID } from "crypto";
+import { conversaoDeAudio, converterAudio } from "@/lib/chat-audio";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { requireLeadOwner, getEffectiveUserId } from "@/lib/api-auth";
 import {
@@ -34,6 +36,30 @@ async function respostaCitada(corpo: any, leadId: string): Promise<{ id?: string
     if (data?.[0]) id = canalId;
   }
   return { id, trecho };
+}
+
+/** Gravação do navegador vira OGG/Opus (WhatsApp) ou M4A/AAC (direct). */
+async function audioNoFormatoDoCanal(c: ContextoEnvio, ref: string) {
+  const bucket = supabaseAdmin.storage.from("fotos-clientes");
+  const { data: original } = await bucket.download(ref);
+  if (!original) throw new Recusa("O arquivo não chegou ao armazenamento. Anexe de novo.");
+  const bytes = Buffer.from(await original.arrayBuffer());
+  const alvo = conversaoDeAudio(c.canal, bytes);
+  if (!alvo) return null;
+
+  let convertido: Buffer;
+  try {
+    convertido = await converterAudio(bytes, alvo);
+  } catch (e) {
+    console.error("❌ [chat/send] conversão de áudio:", String(e).slice(0, 300));
+    throw new Recusa("Não consegui preparar o áudio para envio. Grave de novo.");
+  }
+  const mime = alvo === "ogg" ? "audio/ogg" : "audio/mp4";
+  const novo = ref.replace(/painel-[\w-]+\.\w+$/, `painel-${randomUUID()}.${alvo}`);
+  const { error } = await bucket.upload(novo, convertido, { contentType: mime });
+  const { data } = error ? { data: null } : await bucket.createSignedUrl(novo, 3600);
+  if (!data?.signedUrl) throw new Recusa("Não consegui guardar o áudio convertido. Tente de novo.");
+  return { ref: novo, url: data.signedUrl, mime, ext: alvo };
 }
 
 async function despachar(c: ContextoEnvio, corpo: any, leadId: string, userId: string): Promise<Saida> {
@@ -67,8 +93,16 @@ async function despachar(c: ContextoEnvio, corpo: any, leadId: string, userId: s
       url = data.signedUrl;
       guardada = `/api/chat-media/${ref}`;
     }
+    let { mime, ext } = regra;
+    if (regra.tipo === "audio") {
+      const pronto = await audioNoFormatoDoCanal(c, ref);
+      if (pronto) {
+        ({ url, mime, ext } = pronto);
+        guardada = `/api/chat-media/${pronto.ref}`;
+      }
+    }
     return {
-      resultado: await enviarMidiaCanal(c, { tipo: regra.tipo, url, mime: regra.mime, nome: nome || `arquivo.${regra.ext}`, legenda }),
+      resultado: await enviarMidiaCanal(c, { tipo: regra.tipo, url, mime, nome: nome.replace(/\.\w+$/, "") ? `${nome.replace(/\.\w+$/, "")}.${ext}` : `arquivo.${ext}`, legenda }),
       content: legenda || rotuloDoAnexo(regra.tipo, nome),
       media_url: guardada,
       media_tipo: regra.tipo,

@@ -306,7 +306,8 @@ export async function sendMetaVideo(
 export async function sendMetaAudio(
   phone: string,
   ogg: Buffer,
-  creds?: Partial<MetaCreds>
+  creds?: Partial<MetaCreds>,
+  ref?: { id?: string; message?: string },
 ): Promise<boolean> {
   const c = resolveCreds(creds);
   if (!c) {
@@ -318,18 +319,23 @@ export async function sendMetaAudio(
   // resposta inteira, e a ideia é degradar pra texto.
   try {
     const mediaId = await uploadBufferToMeta(ogg, "audio/ogg", "audio.ogg", c);
-    if (!mediaId) return false;
+    if (!mediaId) {
+      if (ref) ref.message = "A Meta não aceitou o upload do áudio.";
+      return false;
+    }
 
     console.log(`🎤 Meta sendAudio → ${formatPhone(phone)} (${(ogg.length/1024).toFixed(0)}KB)`);
-    await post(`/${c.phoneNumberId}/messages`, {
+    const r = await post(`/${c.phoneNumberId}/messages`, {
       messaging_product: "whatsapp",
       recipient_type: "individual",
       to: formatPhone(phone),
       type: "audio",
       audio: { id: mediaId },
     }, c.accessToken);
+    if (ref) ref.id = r?.messages?.[0]?.id;
     return true;
   } catch (e) {
+    if (ref) ref.message = String(e).slice(0, 200);
     console.warn("⚠️ sendMetaAudio falhou:", String(e).slice(0, 200));
     return false;
   }

@@ -2,7 +2,7 @@
 // corpo da requisição.
 
 import { supabaseAdmin } from "@/lib/supabase-admin";
-import { sendMetaMessage, sendMetaImage, sendMetaVideo, sendMetaArquivo, sendMetaTemplate } from "@/lib/meta";
+import { sendMetaMessage, sendMetaImage, sendMetaVideo, sendMetaArquivo, sendMetaAudio, sendMetaTemplate } from "@/lib/meta";
 import { sendAvisaMessage, sendAvisaImage, sendAvisaVideo, sendAvisaAudio, sendAvisaArquivo } from "@/lib/avisa";
 import { getIgCreds, getPageCreds, sendIgMessage, sendIgAnexoDoPainel, idSocialDoLead, type IgCreds } from "@/lib/instagram";
 import { markAgentEcho } from "@/lib/redis";
@@ -139,6 +139,13 @@ export async function enviarMidiaCanal(
     }
 
     const creds = credsMeta(c);
+    // OGG/Opus sobe como mídia (media_id): é assim que chega como nota de voz.
+    if (m.tipo === "audio" && m.mime === "audio/ogg") {
+      const baixado = await fetch(m.url);
+      if (!baixado.ok) return { ok: false, erro: "Não consegui ler o arquivo de áudio." };
+      const ok = await sendMetaAudio(c.destino, Buffer.from(await baixado.arrayBuffer()), creds, ref);
+      return ok ? comTextoSeparado(c, ref.id, legenda) : { ok, erro: ref.message ?? "A Meta recusou o áudio." };
+    }
     const r =
       m.tipo === "foto" ? await sendMetaImage(c.destino, m.url, legenda, creds)
       : m.tipo === "video" ? await sendMetaVideo(c.destino, m.url, legenda, creds)
