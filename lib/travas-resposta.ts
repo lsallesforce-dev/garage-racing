@@ -7,6 +7,7 @@ import { travaAssunto, type CarroAssunto } from "@/lib/trava-assunto";
 import { travaOfertaMidia } from "@/lib/trava-oferta-midia";
 import { nomeModelo, semAcento } from "@/lib/trava-afirmacoes";
 import { travaPresenca } from "@/lib/trava-presenca";
+import { travaReserva } from "@/lib/trava-reserva";
 import { travaConviteHoje, semConviteHojeSemHorario, semAbertaSemHorario, type SituacaoLoja } from "@/lib/horario-loja";
 import { midiaAfirmadaNoPassado } from "@/lib/midia-citada";
 
@@ -112,6 +113,9 @@ export async function aplicarTravas(p: EntradaTravas): Promise<SaidaTravas> {
 
   const presenca = travaPresenca({ resposta: r, clienteAgora: p.clienteAgora, clienteAntes: p.falas.filter((f) => f.role === "user").map((f) => f.texto) });
   if (presenca) marca("presença", presenca.resposta, presenca.instrucao);
+
+  const reserva = travaReserva({ resposta: r, clienteAgora: p.clienteAgora });
+  if (reserva) marca("reserva", reserva.resposta, reserva.instrucao);
 
   const fin = travaTrocaFinanciada({ resposta: r, clienteAgora: p.clienteAgora, agenteAntes: p.falas.filter((f) => f.role === "model").map((f) => f.texto) });
   if (fin) marca("troca financiada", fin.resposta, fin.instrucao);

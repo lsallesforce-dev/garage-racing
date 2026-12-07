@@ -31,6 +31,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { mandouPorEngano } from "@/lib/mensagem-engano";
 import { midiaAfirmada } from "@/lib/midia-citada";
+import { semReserva } from "@/lib/trava-reserva";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { sendMetaMessage, dentroJanela24h } from "@/lib/meta";
 import { sendAvisaMessage } from "@/lib/avisa";
@@ -285,6 +286,7 @@ Regras:
 - Se o cliente fez uma pergunta que ficou sem resposta → responda e pergunte se ainda tem interesse
 - Se o agente fez uma pergunta e o cliente não respondeu → retome perguntando se viu a mensagem
 - Se discutiram visita/agendamento → pergunte se quer confirmar o dia
+- PROIBIDO dizer que o carro está reservado, separado, guardado ou garantido pro cliente, e falar em "fechar a documentação"/"fechar o negócio" — ninguém reservou nada
 - Se o cliente pediu foto/vídeo e recebeu → pergunte o que achou
 - Se o carro foi vendido → apresente a alternativa como novidade, não como consolo
 - Máximo 2 linhas curtas
@@ -354,7 +356,7 @@ export async function GET(req: NextRequest) {
     .from("leads")
     .select(`
       id, wa_id, nome, user_id, veiculo_id, status,
-      resumo_negociacao, ultimo_followup, followup_count
+      resumo_negociacao, ultimo_followup, followup_count, etapa_funil
     `)
     .in("status", ["FRIO", "MORNO", "QUENTE"])
     // Só WhatsApp: no Instagram a Meta proíbe mensagem fora das 24h, e o wa_id
@@ -792,6 +794,18 @@ export async function GET(req: NextRequest) {
           console.warn(`🛑 [follow-up] ${lead.wa_id} — mídia não enviada citada: "${mensagem.slice(0, 100)}"`);
           mensagem = `Ficou alguma dúvida sobre o ${carro}? Se quiser, te mando ${citada.video ? "o vídeo" : "as fotos"}.`;
         }
+      }
+
+      // ── 9b-3. A IA não reserva carro (lib/trava-reserva) ─────────────────────
+      // APROVE 07/12: "o Fiat Strada Freedom ficou reservado para você ... para
+      // fecharmos a documentação" — ninguém tinha reservado nada.
+      const semPromessa = semReserva(mensagem);
+      if (semPromessa !== null) {
+        console.warn(`🛑 [follow-up] lead ${lead.id} — promessa de reserva bloqueada: "${mensagem.slice(0, 100)}"`);
+        const agendado = (lead as any).etapa_funil === "AGENDADO" || /visita|agend/i.test(lead.resumo_negociacao ?? "");
+        mensagem = semPromessa.length >= 12 ? semPromessa
+          : agendado ? `Tudo certo pra visita pra ver o ${carro}? Se precisar mudar o horário, é só me avisar.`
+          : `Ficou alguma dúvida sobre o ${carro}?`;
       }
 
       // ── 9c. Dupla checagem ANTES de enviar — protege contra race & bug do upsert ──
