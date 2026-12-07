@@ -13,6 +13,7 @@
 // canal="instagram". Aqui fica só o que é próprio do Instagram: achar o tenant
 // pela conta, separar eco do lojista de eco do sistema, e os comentários.
 
+import { aplicarStatusSocial } from "@/lib/chat-status";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { processWhatsAppMessage, type GarageConfig, type WhatsAppJobPayload } from "@/lib/process-whatsapp";
 import { isDuplicateMessage, rateLimit, debounceClientImages } from "@/lib/redis";
@@ -794,7 +795,10 @@ export async function processarWebhookInstagram(payload: any): Promise<void> {
         console.warn(`⚠️ [Instagram] nenhum tenant para a conta ${entry?.id}`);
         continue;
       }
-      for (const ev of entry?.messaging ?? []) await tratarMensagem(t, ev, pendentes);
+      for (const ev of entry?.messaging ?? []) {
+        if (ev?.read || ev?.delivery) await aplicarStatusSocial(t.userId, waIdSocial(t.rede, String(ev?.sender?.id ?? "")), ev);
+        else await tratarMensagem(t, ev, pendentes);
+      }
       for (const ch of entry?.changes ?? []) {
         if (ch?.field !== "comments") continue;
         const val = ch.value ?? {};
@@ -834,7 +838,10 @@ export async function processarWebhookFacebook(payload: any): Promise<void> {
         console.warn(`⚠️ [Facebook] nenhum tenant para a página ${entry?.id}`);
         continue;
       }
-      for (const ev of evs) await tratarMensagem(t, ev, pendentes);
+      for (const ev of evs) {
+        if (ev?.read || ev?.delivery) await aplicarStatusSocial(t.userId, waIdSocial(t.rede, String(ev?.sender?.id ?? "")), ev);
+        else await tratarMensagem(t, ev, pendentes);
+      }
       for (const ch of feed) {
         const val = ch.value ?? {};
         // `feed` traz post, curtida, edição... Só interessa comentário novo.

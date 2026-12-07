@@ -491,6 +491,16 @@ export async function sendAvisaPreview(
   return sendWithRetry(`${c.baseUrl}/actions/sendPreview`, payload, c.token);
 }
 
+// Anexo do painel que não é foto, vídeo nem nota de voz (PDF, mp3, m4a): mesmo
+// endpoint do vídeo, como documento.
+export async function sendAvisaArquivo(phone: string, fileUrl: string, fileName: string, caption?: string, creds?: Partial<AvisaCreds>, errorRef?: { message?: string }) {
+  const c = resolveCreds(creds);
+  if (!c) { if (errorRef) errorRef.message = "credenciais Avisa ausentes"; return; }
+  const payload: any = { ...buildTarget(phone), fileUrl, type: "document", fileName };
+  if (caption) payload.message = caption;
+  return sendWithRetry(`${c.baseUrl}/actions/sendMedia`, payload, c.token, 2, errorRef);
+}
+
 export async function sendAvisaVideo(phone: string, videoUrl: string, caption?: string, creds?: Partial<AvisaCreds>, errorRef?: { message?: string }) {
   const c = resolveCreds(creds);
   if (!c) { if (errorRef) errorRef.message = "credenciais Avisa ausentes"; console.warn("Avisa credentials missing"); return; }

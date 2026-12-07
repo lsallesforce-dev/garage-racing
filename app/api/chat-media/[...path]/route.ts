@@ -30,6 +30,13 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ path
   if (error) return error;
 
   const fullPath = path.join("/");
+  // Anexo do painel (áudio, PDF, foto): pode passar do limite de resposta da
+  // função, então redireciona pra um link assinado e curto do mesmo bucket.
+  if (path[2].startsWith("painel-")) {
+    const { data: assinado } = await supabaseAdmin.storage.from(BUCKET).createSignedUrl(fullPath, 600);
+    if (!assinado?.signedUrl) return NextResponse.json({ error: "Arquivo não encontrado" }, { status: 404 });
+    return NextResponse.redirect(assinado.signedUrl, { status: 302, headers: { "Cache-Control": "private, max-age=300" } });
+  }
   const { data, error: dlError } = await supabaseAdmin.storage.from(BUCKET).download(fullPath);
   if (dlError || !data) {
     return NextResponse.json({ error: "Foto não encontrada" }, { status: 404 });

@@ -194,6 +194,31 @@ export async function sendMetaImage(
   }, c.accessToken);
 }
 
+// ─── Enviar áudio ou documento por link (anexo do painel) ────────────────────
+export async function sendMetaArquivo(
+  phone: string,
+  tipo: "audio" | "document",
+  link: string,
+  creds: Partial<MetaCreds>,
+  doc?: { nome?: string; legenda?: string },
+): Promise<any> {
+  const c = resolveCreds(creds);
+  if (!c) return;
+  const midia: any = { link };
+  // Áudio não tem nome nem legenda na Cloud API.
+  if (tipo === "document") {
+    if (doc?.nome) midia.filename = doc.nome;
+    if (doc?.legenda) midia.caption = doc.legenda;
+  }
+  return post(`/${c.phoneNumberId}/messages`, {
+    messaging_product: "whatsapp",
+    recipient_type: "individual",
+    to: formatPhone(phone),
+    type: tipo,
+    [tipo]: midia,
+  }, c.accessToken);
+}
+
 // ─── Upload de mídia para o Meta (retorna media_id) ──────────────────────────
 // Limite do Graph API: 16MB para vídeo e áudio.
 const META_MEDIA_MAX = 16 * 1024 * 1024;
@@ -537,26 +562,32 @@ export async function sendMetaTemplate(
   nome: string,
   params: string[],
   creds: Partial<MetaCreds>,
+  ref?: { id?: string; message?: string },
 ): Promise<boolean> {
   const c = resolveCreds(creds);
   if (!c) return false;
-  if (await templateBloqueado(c)) return false;
+  if (await templateBloqueado(c)) {
+    if (ref) ref.message = "A conta do WhatsApp da loja está bloqueada para envio (confira o pagamento na Meta).";
+    return false;
+  }
   try {
-    await post(`/${c.phoneNumberId}/messages`, {
+    const r = await post(`/${c.phoneNumberId}/messages`, {
       messaging_product: "whatsapp",
       to: formatPhone(to),
       type: "template",
       template: {
         name: nome,
         language: { code: "pt_BR" },
-        components: [{
+        components: params.length ? [{
           type: "body",
           parameters: params.map((t) => ({ type: "text", text: paramTemplate(t) })),
-        }],
+        }] : [],
       },
     }, c.accessToken);
+    if (ref) ref.id = r?.messages?.[0]?.id;
     return true;
   } catch (e: any) {
+    if (ref) ref.message = String(e?.message ?? e).slice(0, 200);
     console.warn(`⚠️ [Template ${nome}] não enviado pra ${to}: ${e?.message?.slice(0, 160)}`);
     return false;
   }

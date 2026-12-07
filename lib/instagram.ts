@@ -331,7 +331,7 @@ export async function sendIgMessage(
   texto: string,
   creds: IgCreds,
   opts?: { humanAgent?: boolean },
-  errorRef?: { message?: string },
+  errorRef?: { message?: string; id?: string },
 ): Promise<boolean> {
   if (!igsid || !creds?.pageId || !creds?.pageToken) {
     if (errorRef) errorRef.message = "credenciais do Instagram ausentes";
@@ -339,10 +339,12 @@ export async function sendIgMessage(
   }
   try {
     for (const parte of partes(texto)) {
-      await anotarEnvio(await graph(`/${creds.pageId}/messages`, creds.pageToken, {
+      const r = await graph(`/${creds.pageId}/messages`, creds.pageToken, {
         method: "POST",
         body: { recipient: { id: igsid }, message: { text: parte }, ...envelope(opts) },
-      }));
+      });
+      await anotarEnvio(r);
+      if (errorRef) errorRef.id = r?.message_id;
     }
     return true;
   } catch (e: any) {
@@ -352,22 +354,25 @@ export async function sendIgMessage(
 }
 
 async function sendIgAnexo(
-  tipo: "image" | "video",
+  tipo: "image" | "video" | "audio" | "file",
   igsid: string,
   url: string,
   legenda: string | undefined,
   creds: IgCreds,
-  errorRef?: { message?: string },
+  errorRef?: { message?: string; id?: string },
+  opts?: { humanAgent?: boolean },
 ): Promise<boolean> {
   if (!igsid || !url || !creds?.pageId || !creds?.pageToken) {
     if (errorRef) errorRef.message = "credenciais do Instagram ausentes";
     return false;
   }
   try {
-    await anotarEnvio(await graph(`/${creds.pageId}/messages`, creds.pageToken, {
+    const r = await graph(`/${creds.pageId}/messages`, creds.pageToken, {
       method: "POST",
-      body: { recipient: { id: igsid }, message: { attachment: { type: tipo, payload: { url } } } },
-    }));
+      body: { recipient: { id: igsid }, message: { attachment: { type: tipo, payload: { url } } }, ...envelope(opts) },
+    });
+    await anotarEnvio(r);
+    if (errorRef) errorRef.id = r?.message_id;
   } catch (e: any) {
     if (errorRef) errorRef.message = String(e?.message ?? e).slice(0, 200);
     return false;
@@ -383,6 +388,12 @@ export const sendIgImage = (igsid: string, url: string, legenda: string | undefi
 
 export const sendIgVideo = (igsid: string, url: string, legenda: string | undefined, creds: IgCreds, errorRef?: { message?: string }) =>
   sendIgAnexo("video", igsid, url, legenda, creds, errorRef);
+
+/** Anexo mandado pelo VENDEDOR no painel (pode estar fora das 24h). */
+export const sendIgAnexoDoPainel = (
+  tipo: "image" | "video" | "audio" | "file", igsid: string, url: string, creds: IgCreds,
+  opts: { humanAgent?: boolean }, errorRef: { message?: string; id?: string },
+) => sendIgAnexo(tipo, igsid, url, undefined, creds, errorRef, opts);
 
 /** Nome e @ de quem escreveu. Falha calada: lead sem nome ainda é lead. */
 export async function perfilIg(igsid: string, creds: IgCreds, rede: RedeSocial = "instagram"): Promise<{ nome: string | null; username: string | null }> {
@@ -515,7 +526,8 @@ export async function inscreverPaginaNoWebhook(creds: IgCreds): Promise<{ ok: bo
   // `messages` exige pages_messaging; quem conectou sem ela ainda consegue se
   // inscrever por `feed`, que basta pra Meta considerar a Página inscrita.
   // `feed` traz os comentários dos posts da Página do Facebook.
-  for (const campos of ["messages,messaging_postbacks,feed", "messages,messaging_postbacks", "feed"]) {
+  // message_deliveries/message_reads: "entregue" e "lida" no Chat.
+  for (const campos of ["messages,messaging_postbacks,message_deliveries,message_reads,feed", "messages,messaging_postbacks,feed", "messages,messaging_postbacks", "feed"]) {
     try {
       await graph(`/${creds.pageId}/subscribed_apps`, creds.pageToken, {
         method: "POST",

@@ -9,6 +9,7 @@
 // Multi-tenant: resolve tenant via phone_number_id do payload
 // (cada número WhatsApp pertence a um tenant em config_garage.meta_phone_id)
 
+import { aplicarStatusMeta } from "@/lib/chat-status";
 import { after } from "next/server";
 import { NextRequest, NextResponse } from "next/server";
 import { createHmac, timingSafeEqual } from "crypto";
@@ -641,6 +642,13 @@ export async function POST(req: NextRequest) {
     } catch {
       return NextResponse.json({ error: "Invalid JSON" }, { status: 400 });
     }
+
+    // Entregue / lida / falhou das mensagens enviadas pelo painel. Só marca a
+    // mensagem; o resto do fluxo segue igual.
+    const statuses = payload?.object === "whatsapp_business_account"
+      ? (payload.entry ?? []).flatMap((e: any) => (e?.changes ?? []).flatMap((c: any) => c?.value?.statuses ?? []))
+      : [];
+    if (statuses.length) after(() => aplicarStatusMeta(statuses));
 
     // Instagram (direct e comentários) — objeto próprio, sem phone_number_id.
     // Fica ANTES dos ramos de WhatsApp: o payload não tem `field: "messages"`
