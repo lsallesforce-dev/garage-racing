@@ -7,6 +7,8 @@ import { useState } from "react";
 import { supabase } from "@/lib/supabase";
 import type { GarageConfig } from "./SidebarWrapper";
 import { InstallAppButton } from "./InstallAppButton";
+import { BolhaNaoLidas } from "./NaoLidas";
+import { desinscreverPush } from "@/lib/push-client";
 import { rotaLiberada } from "@/lib/planos";
 
 const adminMenuItems = [
@@ -102,6 +104,7 @@ export const Sidebar = ({
     .map((p: string) => p[0].toUpperCase()).join("") || "?";
 
   async function handleLogout() {
+    await desinscreverPush(); // o próximo usuário deste aparelho não recebe os avisos deste
     await supabase.auth.signOut();
     router.push("/login");
     router.refresh();
@@ -170,6 +173,7 @@ export const Sidebar = ({
             <Link key={item.label} href={item.href} onClick={onClose} className={classe}>
               <item.icon size={16} />
               <span className="font-bold text-[11px] uppercase tracking-wider">{item.label}</span>
+              {item.href === "/chat" && <BolhaNaoLidas className="ml-auto" />}
             </Link>
           );
         })}

@@ -24,6 +24,46 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// Aviso de mensagem nova (lib/push-chat.ts). Todo push mostra notificação: o
+// iPhone cancela a inscrição de quem recebe e não mostra nada.
+self.addEventListener("push", (event) => {
+  let dados = {};
+  try {
+    dados = event.data ? event.data.json() : {};
+  } catch {
+    // payload ilegível: cai no texto genérico
+  }
+  event.waitUntil(
+    self.registration.showNotification(dados.titulo || "AutoZap", {
+      body: dados.corpo || "nova mensagem",
+      tag: dados.tag,
+      icon: "/app/icon-192.png",
+      data: { url: dados.url || "/chat" },
+    }),
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = new URL(event.notification.data?.url || "/chat", self.location.origin);
+  if (url.origin !== self.location.origin) return;
+  event.waitUntil(
+    (async () => {
+      const janelas = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      const painel = janelas.find((j) => new URL(j.url).pathname === "/chat") ?? janelas[0];
+      if (painel) {
+        try {
+          const alvo = await painel.navigate(url.href);
+          if (alvo) return alvo.focus();
+        } catch {
+          // aba não controlada por este SW: abre outra
+        }
+      }
+      return self.clients.openWindow(url.href);
+    })(),
+  );
+});
+
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);

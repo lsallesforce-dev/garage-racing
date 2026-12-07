@@ -4,6 +4,7 @@ import { createContext, useContext, useState, useEffect, Suspense } from "react"
 import { useSearchParams } from "next/navigation";
 import { Sidebar } from "./Sidebar";
 import { ZapWidget } from "./ZapWidget";
+import { NaoLidasProvider, BolhaNaoLidas } from "./NaoLidas";
 import { Menu } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 
@@ -89,6 +90,7 @@ export function SidebarWrapper({
 
   return (
     <UserRoleContext.Provider value={{ effectiveUserId, isVendedor }}>
+    <NaoLidasProvider tenantId={effectiveUserId} isVendedor={isVendedor}>
       <Suspense fallback={null}>
         <AdminSessionDetector effectiveUserId={effectiveUserId} />
       </Suspense>
@@ -113,8 +115,9 @@ export function SidebarWrapper({
         <div className="flex-1 flex flex-col md:pl-64 min-w-0">
           {/* Header mobile */}
           <div className="md:hidden flex items-center gap-3 bg-[#e2e2de] border-b border-gray-300 px-4 py-3 sticky top-0 z-30">
-            <button onClick={() => setOpen(true)} className="p-2 rounded-lg hover:bg-gray-200 transition-colors" aria-label="Abrir menu">
+            <button onClick={() => setOpen(true)} className="relative p-2 rounded-lg hover:bg-gray-200 transition-colors" aria-label="Abrir menu">
               <Menu size={20} />
+              <BolhaNaoLidas className="absolute -top-0.5 -right-1" />
             </button>
             <span className="font-black text-base tracking-tighter italic">
               {nomeEmpresa ? (
@@ -133,6 +136,7 @@ export function SidebarWrapper({
       </div>
 
       <ZapWidget userId={effectiveUserId} />
+    </NaoLidasProvider>
     </UserRoleContext.Provider>
   );
 }

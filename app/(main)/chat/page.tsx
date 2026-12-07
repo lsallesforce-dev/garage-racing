@@ -5,12 +5,14 @@ import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
 import { useUserRole } from "@/components/SidebarWrapper";
+import { useNaoLidas } from "@/components/NaoLidas";
 import { origemCfg } from "@/lib/origens";
 import { fotosDoDireto, textoSemAvisoDeFoto, temMarcaDeCarro, partesDoTexto } from "@/lib/midia-chat";
 import type { CarroDaMarca } from "@/lib/post-direct";
 import {
   Send, MessageSquare, Phone, Bot, ArrowLeft,
   Search, User, Zap, ChevronDown, Trash2, Kanban, X, Mic, Car,
+  Bell, BellOff, Volume2, VolumeX,
 } from "lucide-react";
 
 type UltimaMensagem = {
@@ -99,13 +101,14 @@ function prazoMeta(ultimaDoCliente: string | null, agora: number): { horas: numb
 // De onde o lead veio (campo `origem`) — mapa único em lib/origens.ts, o mesmo
 // usado pelo dashboard e pela página /origem-leads.
 
-const FILTROS = ["Todos", "QUENTE", "MORNO", "FRIO", "HUMANO", "AGUARDANDO_IA", "SEM_ATENDIMENTO", "PROBLEMA", "PESSOAIS"] as const;
+const FILTROS = ["Todos", "NAO_LIDAS", "QUENTE", "MORNO", "FRIO", "HUMANO", "AGUARDANDO_IA", "SEM_ATENDIMENTO", "PROBLEMA", "PESSOAIS"] as const;
 type Filtro = typeof FILTROS[number];
 const FILTRO_LABELS: Record<string, string> = {
-  Todos: "Todos", QUENTE: "Quente", MORNO: "Morno", FRIO: "Frio", HUMANO: "Humano", AGUARDANDO_IA: "Liberar?", SEM_ATENDIMENTO: "Sem Atend.", PROBLEMA: "Pós-venda", PESSOAIS: "Pessoais",
+  Todos: "Todos", NAO_LIDAS: "Não lidas", QUENTE: "Quente", MORNO: "Morno", FRIO: "Frio", HUMANO: "Humano", AGUARDANDO_IA: "Liberar?", SEM_ATENDIMENTO: "Sem Atend.", PROBLEMA: "Pós-venda", PESSOAIS: "Pessoais",
 };
 const FILTRO_COLORS: Record<string, { active: string; inactive: string }> = {
   Todos:    { active: "bg-gray-900 text-white",          inactive: "bg-gray-50 text-gray-400 hover:bg-gray-100" },
+  NAO_LIDAS: { active: "bg-emerald-600 text-white",     inactive: "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200" },
   QUENTE:   { active: "bg-red-500 text-white",           inactive: "bg-red-50 text-red-500 hover:bg-red-100 border border-red-100" },
   MORNO:    { active: "bg-amber-400 text-white",         inactive: "bg-amber-50 text-amber-500 hover:bg-amber-100 border border-amber-100" },
   FRIO:     { active: "bg-blue-400 text-white",          inactive: "bg-blue-50 text-blue-500 hover:bg-blue-100 border border-blue-100" },
@@ -172,6 +175,15 @@ function CentralChatInner() {
   // realtime) recarrega até ela — recarregando só a primeira, a lista encolhia e
   // a rolagem voltava sozinha (Carmatti, 05/12).
   const paginasAbertasRef = useRef(0);
+
+  // Não lidas deste usuário (vazio enquanto a migration 079 não estiver aplicada).
+  const {
+    disponivel: temNaoLidas, porLead: naoLidas, marcarLida, definirAberta,
+    mudo, alternarSom, avisos, alternarAvisos,
+  } = useNaoLidas();
+  // Ref: o filtro "Não lidas" lê os ids sem recriar carregarLeads a cada mensagem.
+  const naoLidasRef = useRef(naoLidas);
+  naoLidasRef.current = naoLidas;
 
   // Modo lead-only: agente rodando no celular pessoal do dono. Só nesse modo
   // faz sentido mostrar o filtro "Liberar?" e os botões de liberar/marcar
@@ -257,6 +269,10 @@ function CentralChatInner() {
 
     if (filtro === "PESSOAIS") {
       // já filtrado acima
+    } else if (filtro === "NAO_LIDAS") {
+      // Já vem ordenado (humano primeiro); o corte mantém a URL num tamanho aceito.
+      const ids = [...naoLidasRef.current.keys()].slice(0, 150);
+      query = query.in("id", ids.length ? ids : ["00000000-0000-0000-0000-000000000000"]);
     } else if (filtro === "HUMANO") {
       query = query.eq("em_atendimento_humano", true);
     } else if (filtro === "AGUARDANDO_IA") {
@@ -382,13 +398,49 @@ function CentralChatInner() {
     };
   }, [carregarLeads, effectiveUserId]);
 
-  // Auto-seleciona conversa via ?wa_id= (deep link do alerta do gerente)
+  // Auto-seleciona conversa via ?wa_id= (deep link do alerta do gerente e do
+  // aviso de mensagem nova). Uma vez por wa_id; fora da 1ª página, busca direto.
+  const waIdAbertoRef = useRef<string | null>(null);
   useEffect(() => {
     const waId = searchParams.get("wa_id");
-    if (!waId || leads.length === 0 || selectedLead) return;
-    const lead = leads.find((l) => l.wa_id === waId);
-    if (lead) { setSelectedLead(lead); setShowChat(true); }
-  }, [leads, searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!waId || !effectiveUserId || waIdAbertoRef.current === waId) return;
+    if (isVendedor && !vendedorResolvido) return;
+    const abrir = (lead: Lead) => { waIdAbertoRef.current = waId; setSelectedLead(lead); setShowChat(true); };
+    const naLista = leads.find((l) => l.wa_id === waId);
+    if (naLista) { abrir(naLista); return; }
+    let ativo = true;
+    (async () => {
+      let q = supabase.from("leads").select("*, veiculos(marca, modelo)")
+        .eq("user_id", effectiveUserId).eq("wa_id", waId);
+      if (isVendedor) q = q.eq("vendedor_id", meuVendedorId ?? "00000000-0000-0000-0000-000000000000");
+      const { data } = await q.limit(1);
+      if (!ativo || !data) return;
+      if (data[0]) abrir({ ...data[0], em_atendimento_humano: data[0].em_atendimento_humano ?? false } as Lead);
+      else waIdAbertoRef.current = waId; // não é desta loja/vendedor: não insiste
+    })();
+    return () => { ativo = false; };
+  }, [leads, searchParams, effectiveUserId, isVendedor, meuVendedorId, vendedorResolvido]);
+
+  // Conversa na frente do usuário = lida. No celular, só com o chat aberto (na
+  // lista a conversa fica selecionada mas escondida); aba escondida não marca.
+  const [abaVisivel, setAbaVisivel] = useState(true);
+  useEffect(() => {
+    const ver = () => setAbaVisivel(document.visibilityState === "visible");
+    ver();
+    document.addEventListener("visibilitychange", ver);
+    return () => document.removeEventListener("visibilitychange", ver);
+  }, []);
+  const idNaTela = selectedLead && abaVisivel && (showChat || (typeof window !== "undefined" && window.matchMedia("(min-width: 768px)").matches))
+    ? selectedLead.id : null;
+  const naoLidaNaTela = idNaTela ? naoLidas.get(idNaTela)?.ultima : undefined;
+  useEffect(() => {
+    definirAberta(idNaTela);
+    return () => definirAberta(null);
+  }, [idNaTela, definirAberta]);
+  // Marca ao abrir e a cada mensagem nova com a conversa aberta.
+  useEffect(() => {
+    if (idNaTela && naoLidaNaTela) marcarLida(idNaTela);
+  }, [idNaTela, naoLidaNaTela, marcarLida]);
 
   // Sincroniza selectedLead quando leads são recarregados (ex: em_atendimento_humano mudou)
   useEffect(() => {
@@ -561,6 +613,8 @@ function CentralChatInner() {
     .filter((l) => {
       if (filtro === "PESSOAIS" ? l.ia_liberada !== false : l.ia_liberada === false) return false;
       const matchFiltro = filtro === "Todos" || filtro === "SEM_ATENDIMENTO" || filtro === "PESSOAIS"
+        // A conversa aberta fica na lista mesmo depois de marcada como lida.
+        || (filtro === "NAO_LIDAS" && (naoLidas.has(l.id) || selectedLead?.id === l.id))
         || (filtro === "AGUARDANDO_IA" ? l.ia_liberada === null
           : filtro === "HUMANO" ? l.em_atendimento_humano === true
           : l.status === filtro);
@@ -571,6 +625,10 @@ function CentralChatInner() {
       return matchFiltro && matchBusca;
     })
     .sort((a, b) => {
+      // Em "Não lidas", quem está em atendimento humano vem primeiro.
+      if (filtro === "NAO_LIDAS" && a.em_atendimento_humano !== b.em_atendimento_humano) {
+        return a.em_atendimento_humano ? -1 : 1;
+      }
       const aTime = new Date(a.ultimaMensagem?.created_at ?? a.updated_at).getTime();
       const bTime = new Date(b.ultimaMensagem?.created_at ?? b.updated_at).getTime();
       return bTime - aTime;
@@ -601,6 +659,35 @@ function CentralChatInner() {
         <div className="px-4 py-3 border-b border-gray-100 flex-shrink-0 space-y-3">
           <div className="flex items-center gap-2">
             <h2 className="text-base font-black uppercase italic tracking-tighter text-gray-900 mr-auto">Chat</h2>
+            {temNaoLidas && (
+              <>
+                <button
+                  onClick={alternarSom}
+                  className="p-1.5 rounded-lg bg-gray-50 border border-gray-100 text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition-colors"
+                  title={mudo ? "Som desligado — tocar para ligar" : "Som de mensagem nova ligado — tocar para silenciar"}
+                  aria-label={mudo ? "Ligar som" : "Silenciar"}
+                  aria-pressed={mudo}
+                >
+                  {mudo ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                </button>
+                <button
+                  onClick={alternarAvisos}
+                  className={`flex items-center gap-1 p-1.5 rounded-lg border transition-colors ${
+                    avisos === "ligados"
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                      : "bg-gray-50 border-gray-100 text-gray-400 hover:bg-gray-100 hover:text-gray-600"
+                  }`}
+                  title={avisos === "ligados" ? "Avisos neste aparelho ligados — tocar para desligar"
+                    : avisos === "bloqueados" ? "Avisos bloqueados no navegador"
+                    : "Receber avisos de mensagem nova neste aparelho"}
+                  aria-label="Avisos neste aparelho"
+                  aria-pressed={avisos === "ligados"}
+                >
+                  {avisos === "ligados" ? <Bell size={13} /> : <BellOff size={13} />}
+                  {avisos === "desligados" && <span className="text-[9px] font-black uppercase tracking-widest">Avisar</span>}
+                </button>
+              </>
+            )}
             <Link
               href="/funil"
               className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-gray-50 border border-gray-100 text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition-colors"
@@ -628,7 +715,7 @@ function CentralChatInner() {
 
           {/* Filtros */}
           <div className="flex gap-1 overflow-x-auto pb-0.5 scrollbar-none">
-            {FILTROS.filter((f) => f !== "AGUARDANDO_IA" || leadOnly).map((f) => {
+            {FILTROS.filter((f) => (f !== "AGUARDANDO_IA" || leadOnly) && (f !== "NAO_LIDAS" || temNaoLidas)).map((f) => {
               const colors = FILTRO_COLORS[f];
               return (
                 <button
@@ -639,6 +726,7 @@ function CentralChatInner() {
                   }`}
                 >
                   {FILTRO_LABELS[f]}
+                  {f === "NAO_LIDAS" && naoLidas.size > 0 && ` (${naoLidas.size})`}
                 </button>
               );
             })}
@@ -678,6 +766,7 @@ function CentralChatInner() {
             const isSelected = selectedLead?.id === lead.id;
             const humano = lead.em_atendimento_humano;
             const origem = origemCfg(lead.origem);
+            const pendentes = naoLidas.get(lead.id)?.qtd ?? 0;
 
             return (
               <button
@@ -710,17 +799,29 @@ function CentralChatInner() {
                         <span className="truncate">{lead.nome || contatoDoLead(lead)}</span>
                         <SeloCanal canal={canalDoLead(lead)} />
                       </p>
-                      <span className="text-[8px] text-gray-400 font-bold flex-shrink-0 mt-0.5">
+                      <span className={`text-[8px] font-bold flex-shrink-0 mt-0.5 ${pendentes && humano ? "text-emerald-600" : "text-gray-400"}`}>
                         {lead.ultimaMensagem?.created_at
                           ? formatTime(lead.ultimaMensagem.created_at)
                           : lead.updated_at ? formatTime(lead.updated_at) : ""}
                       </span>
                     </div>
 
-                    {/* Última mensagem */}
-                    <p className="text-[9px] text-gray-400 truncate mt-0.5 font-medium leading-tight">
-                      {previewMensagem(lead.ultimaMensagem)}
-                    </p>
+                    {/* Última mensagem + não lidas (forte em humano, discreto com a IA) */}
+                    <div className="flex items-center gap-2 mt-0.5">
+                      <p className={`flex-1 min-w-0 text-[9px] truncate leading-tight ${pendentes && humano ? "text-gray-900 font-black" : "text-gray-400 font-medium"}`}>
+                        {previewMensagem(lead.ultimaMensagem)}
+                      </p>
+                      {pendentes > 0 && (
+                        <span
+                          aria-label={`${pendentes} não lidas`}
+                          className={`flex-shrink-0 inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-black leading-none ${
+                            humano ? "bg-emerald-600 text-white" : "bg-gray-200 text-gray-500"
+                          }`}
+                        >
+                          {pendentes > 99 ? "99+" : pendentes}
+                        </span>
+                      )}
+                    </div>
 
                     {/* Badges inferiores */}
                     <div className="flex items-center gap-1.5 mt-1 flex-wrap">

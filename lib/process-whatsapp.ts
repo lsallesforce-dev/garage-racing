@@ -51,6 +51,7 @@ import { Vehicle } from "@/types/vehicle";
 import { ehMidiaDireto, ehFotoExtraDireto, MARCA_FOTO_CLIENTE } from "@/lib/midia-chat";
 import type { ImagemDireto } from "@/lib/midia-direto";
 import { semTelefoneSocial } from "@/lib/instagram-regras";
+import { avisarMensagemDoCliente } from "@/lib/push-chat";
 
 type Temperatura = "FRIO" | "MORNO" | "QUENTE";
 
@@ -2421,6 +2422,8 @@ Responda apenas com o JSON, sem markdown.`;
     }).select("id").single();
     mensagemUsuarioId = msgUsuarioInserida?.id ?? null;
     if (mensagemUsuarioId) job.aoGravarMensagem?.(mensagemUsuarioId, lead.id);
+    // Push pro vendedor/dono (só conversa em humano). Agenda e segue.
+    if (mensagemUsuarioId && !msgJaGravadaId) avisarMensagemDoCliente(lead);
   }
 
   // ── Lock por lead — impede processamento concorrente em múltiplas instâncias ──
