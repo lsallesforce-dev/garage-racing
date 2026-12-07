@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useRef, useCallback, Suspense } from "react";
+import { useEffect, useState, useRef, useCallback, useMemo, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { supabase } from "@/lib/supabase";
@@ -17,9 +17,9 @@ import {
 } from "@/components/chat/EnvioUI";
 import {
   Send, MessageSquare, Phone, Bot, ArrowLeft,
-  Search, User, Zap, ChevronDown, Trash2, Kanban, X, Mic, Car,
+  Search, User, Zap, ChevronDown, ChevronUp, Trash2, Kanban, X, Mic, Car,
   Bell, BellOff, Volume2, VolumeX, Paperclip, FileText,
-  Reply, Lock, ArrowRightLeft,
+  Reply, Lock, ArrowRightLeft, Info,
 } from "lucide-react";
 import { useRespostasRapidas, ListaRespostas, GerenciarRespostas, preencherVariaveis } from "@/components/chat/RespostasRapidas";
 import { SeletorEmoji } from "@/components/chat/SeletorEmoji";
@@ -27,6 +27,7 @@ import { GravadorAudio, suportaGravacao } from "@/components/chat/GravadorAudio"
 import { useNotasInternas, NotaBolha, type NotaInterna } from "@/components/chat/NotasInternas";
 import { TransferirConversa } from "@/components/chat/TransferirConversa";
 import { lerRascunho, gravarRascunho } from "@/components/chat/rascunho";
+import { PainelLead } from "@/components/chat/PainelLead";
 
 type UltimaMensagem = {
   content: string;
@@ -53,6 +54,7 @@ type Lead = {
   // true = lead liberado, false = contato pessoal. Ver lib/lead-gate.ts.
   ia_liberada: boolean | null;
   veiculos: { marca: string; modelo: string } | null;
+  veiculo_id?: string | null;
   ultimaMensagem?: UltimaMensagem | null;
 };
 
@@ -187,6 +189,12 @@ function CentralChatInner() {
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [showChat, setShowChat] = useState(false);
   const [imagemAmpliada, setImagemAmpliada] = useState<string | null>(null);
+  // Painel do lead (desktop: coluna; celular: tela cheia) e busca na conversa.
+  const [painelAberto, setPainelAberto] = useState(false);
+  const [buscaAberta, setBuscaAberta] = useState(false);
+  const [buscaTexto, setBuscaTexto] = useState("");
+  // 0 = acerto mais recente; sobe para acertos mais antigos.
+  const [buscaOffset, setBuscaOffset] = useState(0);
   useEffect(() => {
     if (!imagemAmpliada) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setImagemAmpliada(null); };
@@ -642,6 +650,29 @@ function CentralChatInner() {
   }, [selectedLead?.id, notasInt.disponivel]);
   const linhas = [...mensagens, ...notasInt.notas].sort((a, b) => +new Date(a.created_at) - +new Date(b.created_at));
 
+  // Busca na conversa: só mensagens do cliente (texto e legenda), nas já carregadas.
+  // O PostgREST devolve no máximo 1000 linhas por consulta: acima disso avisamos.
+  const LIMITE_BUSCA = 1000;
+  const buscaNorm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  const acertosBusca = useMemo(() => {
+    const q = buscaNorm(buscaTexto.trim());
+    if (!q || !buscaAberta) return [] as string[];
+    return mensagens
+      .filter((m) => m.remetente === "usuario" && buscaNorm(m.content ?? "").includes(q))
+      .map((m) => m.id);
+  }, [buscaTexto, buscaAberta, mensagens]);
+  const idAtivoBusca = acertosBusca.length ? acertosBusca[acertosBusca.length - 1 - Math.min(buscaOffset, acertosBusca.length - 1)] : null;
+  useEffect(() => {
+    if (idAtivoBusca) document.getElementById(`msg-${idAtivoBusca}`)?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }, [idAtivoBusca]);
+  useEffect(() => {
+    setBuscaAberta(false); setBuscaTexto(""); setBuscaOffset(0);
+  }, [selectedLead?.id]);
+  const destaqueBusca = (id: string) => {
+    if (!acertosBusca.length || !acertosBusca.includes(id)) return "";
+    return id === idAtivoBusca ? "rounded-2xl ring-4 ring-amber-400" : "rounded-2xl ring-2 ring-amber-200";
+  };
+
   const mudarTexto = (v: string) => {
     setInput(v);
     if (selectedLead) gravarRascunho(selectedLead.id, modoNota ? "nota" : "msg", v);
@@ -1020,7 +1051,8 @@ function CentralChatInner() {
 
       {/* ── ÁREA PRINCIPAL ── */}
       {selectedLead ? (
-        <div className={`${showChat ? "flex" : "hidden md:flex"} flex-1 flex-col overflow-hidden`}>
+        <div className={`${showChat ? "flex" : "hidden md:flex"} flex-1 min-w-0 overflow-hidden`}>
+        <div className="flex flex-1 flex-col min-w-0 overflow-hidden">
 
           {/* Header */}
           <div className="bg-white border-b border-gray-100 px-4 md:px-6 py-4 flex items-center justify-between flex-shrink-0 gap-3">
@@ -1074,6 +1106,25 @@ function CentralChatInner() {
 
             {/* Controles direita */}
             <div className="flex items-center gap-2 flex-shrink-0">
+              {/* Busca na conversa */}
+              <button
+                onClick={() => { setBuscaAberta((v) => !v); setBuscaTexto(""); setBuscaOffset(0); }}
+                className={`p-2 rounded-xl transition-all ${buscaAberta ? "bg-gray-900 text-white" : "bg-gray-100 hover:bg-gray-900 hover:text-white text-gray-400"}`}
+                title="Buscar na conversa"
+                aria-label="Buscar na conversa"
+              >
+                <Search size={13} />
+              </button>
+              {/* Painel do lead */}
+              <button
+                onClick={() => setPainelAberto((v) => !v)}
+                className={`p-2 rounded-xl transition-all ${painelAberto ? "bg-gray-900 text-white" : "bg-gray-100 hover:bg-gray-900 hover:text-white text-gray-400"}`}
+                title="Dados do lead"
+                aria-label="Dados do lead"
+              >
+                <Info size={13} />
+              </button>
+
               {/* Botão Topo Kanban */}
               <button
                 onClick={moverParaTopoKanban}
@@ -1236,6 +1287,62 @@ function CentralChatInner() {
             {modoHumano ? "👤 Você está atendendo" : "🤖 IA ativa — toque em Assumir para entrar na conversa"}
           </div>
 
+          {/* Barra de busca na conversa */}
+          {buscaAberta && (
+            <div className="flex flex-col gap-1 px-4 md:px-8 py-2 bg-white border-b border-gray-100 flex-shrink-0">
+              <div className="flex items-center gap-2">
+                <Search size={14} className="text-gray-400 flex-shrink-0" />
+                <input
+                  autoFocus
+                  value={buscaTexto}
+                  onChange={(e) => { setBuscaTexto(e.target.value); setBuscaOffset(0); }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") { setBuscaAberta(false); setBuscaTexto(""); setBuscaOffset(0); }
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      setBuscaOffset((o) => e.shiftKey
+                        ? Math.min(acertosBusca.length - 1, o + 1)
+                        : Math.max(0, o - 1));
+                    }
+                  }}
+                  placeholder="Buscar nas mensagens do cliente"
+                  className="flex-1 min-w-0 text-sm bg-transparent outline-none"
+                />
+                <span className="text-[10px] font-bold text-gray-400 whitespace-nowrap">
+                  {buscaTexto.trim() ? (acertosBusca.length ? `${acertosBusca.length - Math.min(buscaOffset, acertosBusca.length - 1)} de ${acertosBusca.length}` : "0") : ""}
+                </span>
+                <button
+                  onClick={() => setBuscaOffset((o) => Math.min(acertosBusca.length - 1, o + 1))}
+                  disabled={buscaOffset >= acertosBusca.length - 1}
+                  className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-500 disabled:opacity-30"
+                  aria-label="Resultado anterior"
+                  title="Anterior (mais antiga)"
+                >
+                  <ChevronUp size={14} />
+                </button>
+                <button
+                  onClick={() => setBuscaOffset((o) => Math.max(0, o - 1))}
+                  disabled={buscaOffset <= 0}
+                  className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-500 disabled:opacity-30"
+                  aria-label="Próximo resultado"
+                  title="Próximo (mais recente)"
+                >
+                  <ChevronDown size={14} />
+                </button>
+                <button
+                  onClick={() => { setBuscaAberta(false); setBuscaTexto(""); setBuscaOffset(0); }}
+                  className="p-1.5 rounded-lg hover:bg-gray-100 text-gray-500"
+                  aria-label="Fechar busca"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              {mensagens.length >= LIMITE_BUSCA && (
+                <p className="text-[10px] text-amber-600">Busca nas últimas {mensagens.length} mensagens.</p>
+              )}
+            </div>
+          )}
+
           {/* Mensagens */}
           <div className="flex-1 overflow-y-auto px-4 md:px-8 py-4 md:py-6 space-y-3">
             {loadingMsgs ? (
@@ -1253,8 +1360,8 @@ function CentralChatInner() {
               const fotosDirect = fotosDoDireto(msg);
               const texto = fotosDirect.length ? textoSemAvisoDeFoto(msg.content) : msg.content;
               return (
-                <div key={msg.id} className={`flex ${isAgente ? "justify-end" : "justify-start"}`}>
-                  <div className={`max-w-[85%] sm:max-w-[70%] flex flex-col gap-1 ${isAgente ? "items-end" : "items-start"}`}>
+                <div key={msg.id} id={`msg-${msg.id}`} className={`flex ${isAgente ? "justify-end" : "justify-start"}`}>
+                  <div className={`max-w-[85%] sm:max-w-[70%] flex flex-col gap-1 ${isAgente ? "items-end" : "items-start"} ${destaqueBusca(msg.id)}`}>
                     {msg.citado_texto && (
                       <div className="max-w-[260px] px-3 py-1.5 rounded-xl border-l-4 border-gray-300 bg-gray-100 text-[11px] text-gray-600 truncate">
                         ↩ {msg.citado_texto}
@@ -1534,6 +1641,17 @@ function CentralChatInner() {
               </button>
             </div>
           </div>
+        </div>
+        {painelAberto && (
+          <PainelLead
+            lead={selectedLead}
+            contato={contatoDoLead(selectedLead)}
+            selo={<SeloCanal canal={canalDoLead(selectedLead)} />}
+            statusCfg={statusCfg ?? null}
+            notas={notasInt.notas}
+            aoFechar={() => setPainelAberto(false)}
+          />
+        )}
         </div>
 
       ) : (
