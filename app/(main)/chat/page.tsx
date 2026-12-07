@@ -168,6 +168,10 @@ function CentralChatInner() {
   const [carregandoMais, setCarregandoMais] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const PAGE_SIZE = 60;
+  // Última página aberta com "Ver mais". A atualização automática (poll de 10s e
+  // realtime) recarrega até ela — recarregando só a primeira, a lista encolhia e
+  // a rolagem voltava sozinha (Carmatti, 05/12).
+  const paginasAbertasRef = useRef(0);
 
   // Modo lead-only: agente rodando no celular pessoal do dono. Só nesse modo
   // faz sentido mostrar o filtro "Liberar?" e os botões de liberar/marcar
@@ -226,7 +230,10 @@ function CentralChatInner() {
 
     let query = supabase
       .from("leads")
-      .select("*, veiculos(marca, modelo)", { count: "exact" })
+      // A última mensagem vem embutida, 1 por lead. A busca separada com
+      // limit(nº de leads) trazia as N mais recentes NO TOTAL: quase todo
+      // contato aparecia como "Aguardando mensagens...".
+      .select("*, veiculos(marca, modelo), mensagens(content, created_at, remetente, enviado_por_humano)", { count: "exact" })
       .eq("user_id", effectiveUserId);
 
     // Vendedor vê só os leads atribuídos a ele; gerente/dono vê todos.
@@ -271,40 +278,32 @@ function CentralChatInner() {
     else if (canalFiltro === "facebook") query = query.eq("canal", "facebook");
     else if (canalFiltro === "whatsapp") query = query.or("canal.is.null,canal.not.in.(instagram,facebook)");
 
+    // Ver mais: busca só a página nova. Atualização: busca tudo que já está aberto.
+    const de = acumular ? pagina * PAGE_SIZE : 0;
+    const ate = ((acumular ? pagina : paginasAbertasRef.current) + 1) * PAGE_SIZE - 1;
     const { data: leadsData, count } = await query
       .order("updated_at", { ascending: false })
-      .range(pagina * PAGE_SIZE, (pagina + 1) * PAGE_SIZE - 1);
+      .order("created_at", { referencedTable: "mensagens", ascending: false })
+      .limit(1, { referencedTable: "mensagens" })
+      .range(de, ate);
 
     if (!leadsData) return;
     if (count !== null) setTotalLeads(count);
 
-    // Busca a última mensagem de cada lead em uma query só
-    const leadIds = leadsData.map((l) => l.id);
-    const { data: msgsData } = await supabase
-      .from("mensagens")
-      .select("lead_id, content, created_at, remetente, enviado_por_humano")
-      .in("lead_id", leadIds)
-      .order("created_at", { ascending: false })
-      .limit(leadIds.length);
-
-    const ultimasMap = new Map<string, UltimaMensagem>();
-    if (msgsData) {
-      for (const msg of msgsData) {
-        if (!ultimasMap.has(msg.lead_id)) {
-          ultimasMap.set(msg.lead_id, msg as UltimaMensagem);
-        }
-      }
-    }
-
-    const novos = leadsData.map((l) => ({
+    const novos = leadsData.map(({ mensagens: ultimas, ...l }) => ({
       ...l,
       em_atendimento_humano: l.em_atendimento_humano ?? false,
       ia_liberada: l.ia_liberada ?? null,
-      ultimaMensagem: ultimasMap.get(l.id) ?? null,
+      ultimaMensagem: (ultimas?.[0] ?? null) as UltimaMensagem | null,
     })) as Lead[];
 
-    setLeads(prev => acumular ? [...prev, ...novos] : novos);
-    setPaginaLeads(pagina);
+    if (acumular) {
+      paginasAbertasRef.current = pagina;
+      setLeads(prev => [...prev, ...novos.filter(n => !prev.some(p => p.id === n.id))]);
+      setPaginaLeads(pagina);
+    } else {
+      setLeads(novos);
+    }
   }, [effectiveUserId, isVendedor, meuVendedorId, vendedorResolvido, filtro, canalFiltro, ocultaAte, mostrarAntigos]);
 
   const carregarMais = async () => {
@@ -350,7 +349,12 @@ function CentralChatInner() {
     if (!opts?.silent) setLoadingMsgs(false);
   }, []);
 
-  useEffect(() => { carregarLeads(); }, [carregarLeads]);
+  // carregarLeads muda quando o filtro muda: volta pra primeira página.
+  useEffect(() => {
+    paginasAbertasRef.current = 0;
+    setPaginaLeads(0);
+    carregarLeads();
+  }, [carregarLeads]);
 
   useEffect(() => {
     if (!effectiveUserId) return;
