@@ -274,7 +274,7 @@ export function AvisoJanela({ info, ocupado, aoEnviarModelo }: {
 }) {
   return (
     <div className="mb-3 px-3 py-2 rounded-xl border bg-amber-50 border-amber-200 text-amber-800 text-[11px] space-y-2">
-      <p className="font-bold">Envie a mensagem pelo WhatsApp: a Meta não permite responder depois de 24h.</p>
+      <p className="font-bold">Envie a mensagem pelo WhatsApp: a Meta não permite responder depois de 24h pelo App.</p>
       {info.modelos.length > 0 && info.modelos.map((m) => (
         <div key={m.nome} className="flex items-center gap-2">
           <p className="flex-1 min-w-0 italic">“{m.texto}”</p>
