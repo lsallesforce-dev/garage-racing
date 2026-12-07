@@ -25,7 +25,7 @@ const securityHeaders = [
   // Força HTTPS por 1 ano em todos os subdomínios
   { key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
   // Desativa sensores desnecessários no navegador
-  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=()" },
+  { key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=(), payment=()" },
   // CSP básico — bloqueia scripts inline não declarados e iframes de domínios não confiáveis.
   // Mantém 'unsafe-inline' para Tailwind/CSS-in-JS que o Next.js injeta.
   // frame-ancestors: só autozap.digital pode embutir o app.
