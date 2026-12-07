@@ -1,12 +1,12 @@
 "use client";
 
-// Gravação pelo microfone do navegador. O resultado vira um File que segue o
-// caminho de anexo da etapa B (prévia + regra do canal). Não envia nada sozinho.
+// Gravação pelo microfone do navegador, como no WhatsApp: lixeira ou enviar, sem
+// janela de prévia. Só o botão enviar entrega o File; sair da tela descarta.
 // Nenhum formato de gravação vai cru pro cliente: o servidor converte pro canal
 // (lib/chat-audio.ts).
 
 import { useEffect, useRef, useState } from "react";
-import { Mic, Square, X } from "lucide-react";
+import { Mic, Send, Trash2 } from "lucide-react";
 
 const PREFERIDOS = ["audio/mp4;codecs=mp4a.40.2", "audio/ogg;codecs=opus", "audio/mp4", "audio/webm;codecs=opus", "audio/webm"];
 
@@ -29,6 +29,9 @@ export function GravadorAudio({ aoTerminar, aoCancelar }: {
   const streamRef = useRef<MediaStream | null>(null);
   const partesRef = useRef<Blob[]>([]);
   const cancelarRef = useRef(false);
+  // O onstop nasce com a gravação: sem a ref, enviaria com o estado daquela hora.
+  const aoTerminarRef = useRef(aoTerminar);
+  useEffect(() => { aoTerminarRef.current = aoTerminar; });
 
   useEffect(() => {
     let ativo = true;
@@ -50,7 +53,7 @@ export function GravadorAudio({ aoTerminar, aoCancelar }: {
           // WebM (navegador antigo) sobe rotulado como MP4, que o bucket aceita:
           // o servidor reconhece pelo conteúdo e converte.
           const ogg = mime.includes("ogg");
-          aoTerminar(new File([blob], `audio-${Date.now()}.${ogg ? "ogg" : "m4a"}`, { type: ogg ? "audio/ogg" : "audio/mp4" }));
+          aoTerminarRef.current(new File([blob], `audio-${Date.now()}.${ogg ? "ogg" : "m4a"}`, { type: ogg ? "audio/ogg" : "audio/mp4" }));
         };
         rec.start(1000);
       } catch {
@@ -74,7 +77,7 @@ export function GravadorAudio({ aoTerminar, aoCancelar }: {
     return () => clearInterval(t);
   }, [erro]);
 
-  const parar = () => {
+  const enviar = () => {
     if (recorderRef.current?.state === "recording") recorderRef.current.stop();
   };
   const cancelar = () => {
@@ -87,6 +90,9 @@ export function GravadorAudio({ aoTerminar, aoCancelar }: {
 
   return (
     <div className="mb-2 flex items-center gap-3 px-3 py-2 rounded-2xl bg-red-50 border border-red-200">
+      <button type="button" onClick={cancelar} className="p-2 rounded-xl text-gray-500 hover:bg-white hover:text-red-600" aria-label="Descartar gravação" title="Descartar">
+        <Trash2 size={16} />
+      </button>
       <span className="w-2 h-2 rounded-full bg-red-600 animate-pulse" />
       {erro ? (
         <span className="flex-1 text-[11px] font-bold text-red-700">{erro}</span>
@@ -95,14 +101,11 @@ export function GravadorAudio({ aoTerminar, aoCancelar }: {
           <Mic size={14} className="text-red-600" />
           <span className="text-[11px] font-black text-red-700 tabular-nums">Gravando {mmss}</span>
           <span className="flex-1" />
-          <button type="button" onClick={parar} className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-red-600 text-white text-[10px] font-black uppercase tracking-wider">
-            <Square size={10} /> Parar e revisar
+          <button type="button" onClick={enviar} className="p-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white" aria-label="Enviar áudio" title="Enviar">
+            <Send size={16} />
           </button>
         </>
       )}
-      <button type="button" onClick={cancelar} className="p-1.5 rounded-lg text-gray-500 hover:bg-white" aria-label="Cancelar gravação">
-        <X size={14} />
-      </button>
     </div>
   );
 }

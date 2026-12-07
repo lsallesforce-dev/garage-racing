@@ -9,7 +9,7 @@ import { useNaoLidas } from "@/components/NaoLidas";
 import { origemCfg } from "@/lib/origens";
 import { fotosDoDireto, textoSemAvisoDeFoto, temMarcaDeCarro, partesDoTexto } from "@/lib/midia-chat";
 import type { CarroDaMarca } from "@/lib/post-direct";
-import { janelaFechada } from "@/lib/chat-envio";
+import { janelaFechada, regraAnexo, rotuloDoAnexo } from "@/lib/chat-envio";
 import { useEnvio, itemDeReenvio, type ItemEnvio } from "@/components/chat/useEnvio";
 import {
   useInfoCanal, prepararArquivo, PreviaAnexo, EnviarCarro,
@@ -496,6 +496,7 @@ function CentralChatInner() {
 
   useEffect(() => {
     setAnexo(null);
+    setGravando(false); // gravação é da conversa onde começou
     setEscolhendoCarro(false);
     if (!selectedLead) return;
     carregarMensagens(selectedLead.id);
@@ -730,6 +731,21 @@ function CentralChatInner() {
     if (!selectedLead.em_atendimento_humano) await assumirConversa();
     enfileirar(leadId, itens);
     return true;
+  };
+
+  // Áudio gravado vai direto, sem janela de prévia e sem legenda.
+  const enviarGravacao = (arquivo: File) => {
+    setGravando(false);
+    if (!infoCanal.canal) return;
+    const regra = regraAnexo(infoCanal.canal, arquivo.type, arquivo.size);
+    if (!regra.ok) { alert(regra.erro); return; }
+    despachar([{
+      corpo: { tipo: "anexo", message: "" },
+      texto: rotuloDoAnexo("audio", ""),
+      tipo: "audio",
+      url: URL.createObjectURL(arquivo),
+      arquivo,
+    }]);
   };
 
   const enviar = async () => {
@@ -1515,8 +1531,9 @@ function CentralChatInner() {
             )}
             {gravando && podeGravar && (
               <GravadorAudio
+                key={selectedLead?.id}
                 aoCancelar={() => setGravando(false)}
-                aoTerminar={(arq) => { setGravando(false); setAnexo(arq); }}
+                aoTerminar={enviarGravacao}
               />
             )}
             {respondendo && (
