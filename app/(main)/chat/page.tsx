@@ -725,7 +725,7 @@ function CentralChatInner() {
 
   const despachar = async (itens: ItemEnvio[], opts?: { modelo?: boolean }) => {
     if (!selectedLead || prazoBloqueado) return false;
-    if (fora24h && !opts?.modelo && !confirm("O cliente não escreve há mais de 24h: pela regra da Meta, essa mensagem não vai chegar. Tentar mesmo assim?")) return false;
+    if (fora24h && !opts?.modelo && !confirm("A Meta não permite responder depois de 24h: essa mensagem não vai chegar. Envie pelo WhatsApp. Tentar mesmo assim?")) return false;
     const leadId = selectedLead.id;
     // Assume automaticamente ao enviar
     if (!selectedLead.em_atendimento_humano) await assumirConversa();
