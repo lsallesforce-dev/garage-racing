@@ -6,7 +6,7 @@ import { sendMetaMessage, sendMetaImage, sendMetaVideo, sendMetaArquivo, sendMet
 import { sendAvisaMessage, sendAvisaImage, sendAvisaVideo, sendAvisaAudio, sendAvisaArquivo } from "@/lib/avisa";
 import { getIgCreds, getPageCreds, sendIgMessage, sendIgAnexoDoPainel, idSocialDoLead, type IgCreds } from "@/lib/instagram";
 import { markAgentEcho } from "@/lib/redis";
-import { NOME_DO_CANAL, type CanalEnvio, type TipoAnexo, type ModeloRetomada } from "@/lib/chat-envio";
+import { NOME_DO_CANAL, textoCitado, type CanalEnvio, type TipoAnexo, type ModeloRetomada } from "@/lib/chat-envio";
 
 export type ContextoEnvio = {
   canal: CanalEnvio;
@@ -74,19 +74,25 @@ const foraDas24h = (c: ContextoEnvio) => ({ humanAgent: horasDesde(c.ultimaDoCli
 const erroAvisa = (m?: string) => `A Avisa não confirmou o envio${m ? `: ${m}` : "."}`;
 const erroTexto = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 250);
 
-export async function enviarTextoCanal(c: ContextoEnvio, texto: string): Promise<ResultadoEnvio> {
+/**
+ * Resposta citada: na Meta usa o balão nativo quando temos o id da mensagem
+ * original; nos outros canais (e sem id) o trecho vai no próprio texto.
+ */
+export async function enviarTextoCanal(c: ContextoEnvio, texto: string, citada?: { id?: string; trecho: string }): Promise<ResultadoEnvio> {
   const ref: { message?: string; id?: string } = {};
+  const nativa = c.canal === "whatsapp_meta" && !c.ig && !!citada?.id;
+  const corpo = citada && !nativa ? textoCitado(citada.trecho, texto) : texto;
   try {
     if (c.ig) {
-      const ok = await sendIgMessage(c.destino, texto, c.ig, foraDas24h(c), ref);
+      const ok = await sendIgMessage(c.destino, corpo, c.ig, foraDas24h(c), ref);
       return ok ? { ok, id: ref.id } : { ok, erro: `O ${NOME_DO_CANAL[c.canal]} recusou o envio: ${ref.message ?? "erro desconhecido"}` };
     }
     if (c.canal === "whatsapp_avisa") {
-      const ok = await sendAvisaMessage(c.destino, texto, credsAvisa(c), undefined, ref);
+      const ok = await sendAvisaMessage(c.destino, corpo, credsAvisa(c), undefined, ref);
       return ok ? { ok } : { ok, erro: erroAvisa(ref.message) };
     }
     // Sem quebrar em partes: uma mensagem do vendedor, um status.
-    const r = await sendMetaMessage(c.destino, texto, credsMeta(c), { split: false });
+    const r = await sendMetaMessage(c.destino, corpo, credsMeta(c), { split: false, replyToId: nativa ? citada!.id : undefined });
     return { ok: true, id: r?.messages?.[0]?.id };
   } catch (e) {
     return { ok: false, erro: erroTexto(e) };

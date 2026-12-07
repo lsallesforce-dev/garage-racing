@@ -81,3 +81,45 @@ async function enviar(lead: LeadDaMensagem): Promise<void> {
     }
   }));
 }
+
+/**
+ * Aviso ao vendedor que recebeu a conversa (transferência feita pelo dono).
+ * Sem o conteúdo da mensagem; mesmas regras de push acima. Nunca lança.
+ */
+export async function avisarTransferencia(
+  tenantUserId: string,
+  vendedorAuthId: string | null | undefined,
+  lead: { id: string; wa_id: string; nome?: string | null },
+): Promise<void> {
+  try {
+    const vapid = configVapid();
+    if (!vapid || !vendedorAuthId) return;
+    const { data: inscricoes, error } = await supabaseAdmin
+      .from("push_inscricoes").select("endpoint, p256dh, auth")
+      .eq("tenant_user_id", tenantUserId).eq("auth_user_id", vendedorAuthId).limit(10);
+    if (error || !inscricoes?.length) return;
+    const payload = JSON.stringify({
+      titulo: "Conversa transferida para você",
+      corpo: nomeCurto(lead.nome),
+      tag: `transferida-${lead.id}`,
+      url: urlDaConversa(lead.wa_id),
+    });
+    await Promise.all(inscricoes.map(async (i) => {
+      if (!endpointDePushValido(i.endpoint)) return;
+      try {
+        await webpush.sendNotification(
+          { endpoint: i.endpoint, keys: { p256dh: i.p256dh, auth: i.auth } },
+          payload,
+          { vapidDetails: vapid, TTL: 3600, urgency: "high", timeout: 10_000 },
+        );
+      } catch (e) {
+        const status = (e as { statusCode?: number }).statusCode;
+        if (status === 404 || status === 410) {
+          await supabaseAdmin.from("push_inscricoes").delete().eq("endpoint", i.endpoint);
+        }
+      }
+    }));
+  } catch (e) {
+    console.warn("⚠️ [Push] aviso de transferência falhou:", (e as Error)?.message ?? e);
+  }
+}

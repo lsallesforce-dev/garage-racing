@@ -19,7 +19,14 @@ import {
   Send, MessageSquare, Phone, Bot, ArrowLeft,
   Search, User, Zap, ChevronDown, Trash2, Kanban, X, Mic, Car,
   Bell, BellOff, Volume2, VolumeX, Paperclip, FileText,
+  Reply, Lock, ArrowRightLeft,
 } from "lucide-react";
+import { useRespostasRapidas, ListaRespostas, GerenciarRespostas, preencherVariaveis } from "@/components/chat/RespostasRapidas";
+import { SeletorEmoji } from "@/components/chat/SeletorEmoji";
+import { GravadorAudio, suportaGravacao } from "@/components/chat/GravadorAudio";
+import { useNotasInternas, NotaBolha, type NotaInterna } from "@/components/chat/NotasInternas";
+import { TransferirConversa } from "@/components/chat/TransferirConversa";
+import { lerRascunho, gravarRascunho } from "@/components/chat/rascunho";
 
 type UltimaMensagem = {
   content: string;
@@ -32,6 +39,7 @@ type Lead = {
   id: string;
   wa_id: string;
   nome: string | null;
+  vendedor_id?: string | null;
   status: string | null;
   origem: string | null;
   origem_mensagem: string | null;
@@ -60,6 +68,9 @@ type Mensagem = {
   // Migration 080 — ausentes enquanto não for aplicada.
   status_envio?: string | null;
   erro_envio?: string | null;
+  canal_msg_id?: string | null;
+  // Migration 081 — trecho da mensagem respondida (ausente até aplicar).
+  citado_texto?: string | null;
 };
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; dot: string }> = {
@@ -157,7 +168,21 @@ function CentralChatInner() {
   const [input, setInput] = useState("");
   const [anexo, setAnexo] = useState<File | null>(null);
   const [escolhendoCarro, setEscolhendoCarro] = useState(false);
+  // Etapa C: resposta citada, nota interna, áudio, transferência, respostas rápidas.
+  const [respondendo, setRespondendo] = useState<{ id: string | null; trecho: string; autor: string } | null>(null);
+  const [modoNota, setModoNota] = useState(false);
+  const [gravando, setGravando] = useState(false);
+  const [podeGravar, setPodeGravar] = useState(false);
+  const [transferindo, setTransferindo] = useState(false);
+  const [gerenciandoRR, setGerenciandoRR] = useState(false);
+  const [nomeLoja, setNomeLoja] = useState<string | null>(null);
+  const [meuNome, setMeuNome] = useState<string | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const arquivoRef = useRef<HTMLInputElement>(null);
+  useEffect(() => { setPodeGravar(suportaGravacao()); }, []);
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => setMeuNome((data.user?.user_metadata?.nome as string) ?? null));
+  }, []);
   const [topoFeedback, setTopoFeedback] = useState(false);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [showChat, setShowChat] = useState(false);
@@ -210,11 +235,12 @@ function CentralChatInner() {
     (async () => {
       const { data } = await supabase
         .from("config_garage")
-        .select("ia_modo_lead_only, chat_oculta_ate")
+        .select("ia_modo_lead_only, chat_oculta_ate, nome_empresa")
         .eq("user_id", effectiveUserId)
         .order("created_at", { ascending: false })
         .limit(1);
       if (!ativo) return;
+      setNomeLoja(data?.[0]?.nome_empresa ?? null);
       setLeadOnly(data?.[0]?.ia_modo_lead_only === true);
       setOcultaAte(data?.[0]?.chat_oculta_ate ?? null);
     })();
@@ -467,6 +493,14 @@ function CentralChatInner() {
     carregarMensagens(selectedLead.id);
   }, [selectedLead?.id, carregarMensagens]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Rascunho e modo voltam ao trocar de conversa: cada conversa guarda o seu.
+  useEffect(() => {
+    setModoNota(false);
+    setRespondendo(null);
+    setInput(selectedLead ? lerRascunho(selectedLead.id, "msg") : "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedLead?.id]);
+
   useEffect(() => {
     if (!selectedLead) return;
     const leadId = selectedLead.id;
@@ -597,6 +631,61 @@ function CentralChatInner() {
   const pendentesDaConversa = pendentes.filter((p) => p.leadId === selectedLead?.id);
   const sending = pendentesDaConversa.some((p) => p.estado === "enviando");
 
+  // Etapa C — respostas rápidas, notas internas (tabela própria) e rascunho.
+  const rr = useRespostasRapidas(effectiveUserId ?? null, !isVendedor);
+  const notasInt = useNotasInternas(selectedLead?.id ?? null);
+  useEffect(() => {
+    if (!selectedLead || notasInt.disponivel === false) return;
+    const t = setInterval(() => { if (document.visibilityState === "visible") notasInt.carregar(); }, 5000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedLead?.id, notasInt.disponivel]);
+  const linhas = [...mensagens, ...notasInt.notas].sort((a, b) => +new Date(a.created_at) - +new Date(b.created_at));
+
+  const mudarTexto = (v: string) => {
+    setInput(v);
+    if (selectedLead) gravarRascunho(selectedLead.id, modoNota ? "nota" : "msg", v);
+  };
+  const alternarModo = (nota: boolean) => {
+    if (!selectedLead) return;
+    setModoNota(nota);
+    setInput(lerRascunho(selectedLead.id, nota ? "nota" : "msg"));
+  };
+  // Insere no cursor (emoji) sem enviar.
+  const inserirNoCampo = (trecho: string) => {
+    const el = inputRef.current;
+    const ini = el?.selectionStart ?? input.length;
+    const fim = el?.selectionEnd ?? ini;
+    mudarTexto(input.slice(0, ini) + trecho + input.slice(fim));
+    requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(ini + trecho.length, ini + trecho.length); });
+  };
+  // "/" no começo do campo abre a lista de respostas rápidas (não envia).
+  const buscaRR = !modoNota && input.startsWith("/") && rr.disponivel ? input.slice(1) : null;
+  const respostaRRDeBusca = (busca: string) => {
+    const t = busca.trim().toLowerCase();
+    return rr.lista.find((r) => !t || r.atalho.toLowerCase().includes(t) || r.texto.toLowerCase().includes(t));
+  };
+
+  const salvarNota = async (texto: string) => {
+    if (!selectedLead || !effectiveUserId) return;
+    setInput("");
+    gravarRascunho(selectedLead.id, "nota", "");
+    const { data, error } = await supabase.from("mensagens_internas").insert({
+      user_id: effectiveUserId,
+      lead_id: selectedLead.id,
+      autor_nome: meuNome ?? "Equipe",
+      tipo: "nota",
+      content: texto,
+    }).select("id, lead_id, autor_nome, tipo, content, created_at").single();
+    if (error || !data) {
+      setInput(texto);
+      gravarRascunho(selectedLead.id, "nota", texto);
+      alert(`Não consegui salvar a nota: ${error?.message ?? "erro desconhecido"}`);
+      return;
+    }
+    notasInt.adicionar(data as NotaInterna);
+  };
+
   // WhatsApp pela Meta: texto livre só chega até 24h depois do cliente (Avisa não tem essa regra).
   const infoCanal = useInfoCanal(selectedLead?.id ?? null);
   const fora24h = !loadingMsgs && mensagens[0]?.lead_id === selectedLead?.id
@@ -614,10 +703,24 @@ function CentralChatInner() {
 
   const enviar = async () => {
     const texto = input.trim();
-    if (!texto || sending) return;
+    if (!texto) return;
+    if (modoNota) { await salvarNota(texto); return; }
+    if (sending || !selectedLead) return;
+    const citada = respondendo;
     setInput("");
-    const foi = await despachar([{ corpo: { tipo: "texto", message: texto }, texto }]);
-    if (!foi) setInput(texto);
+    setRespondendo(null);
+    gravarRascunho(selectedLead.id, "msg", "");
+    const corpo = {
+      tipo: "texto",
+      message: texto,
+      ...(citada ? { responde_a: { canal_msg_id: citada.id, trecho: citada.trecho } } : {}),
+    };
+    const foi = await despachar([{ corpo, texto }]);
+    if (!foi) {
+      setInput(texto);
+      setRespondendo(citada);
+      gravarRascunho(selectedLead.id, "msg", texto);
+    }
   };
 
   const escolherArquivo = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -631,7 +734,16 @@ function CentralChatInner() {
   }, [pendentesDaConversa.length]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); enviar(); }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      // Com a lista de "/" aberta, Enter escolhe a primeira resposta — nunca envia o "/".
+      if (buscaRR !== null) {
+        const primeira = respostaRRDeBusca(buscaRR);
+        if (primeira) mudarTexto(preencherVariaveis(primeira.texto, selectedLead?.nome ?? null, nomeLoja));
+        return;
+      }
+      enviar();
+    }
   };
 
   // Filtragem + ordenação por atividade mais recente
@@ -1135,13 +1247,19 @@ function CentralChatInner() {
                 <MessageSquare size={40} className="text-gray-200 mb-4" />
                 <p className="text-[10px] font-black uppercase text-gray-300 tracking-widest">Sem mensagens ainda.</p>
               </div>
-            ) : mensagens.map((msg) => {
+            ) : linhas.map((msg) => {
+              if (!("remetente" in msg)) return <NotaBolha key={`nota-${msg.id}`} nota={msg} />;
               const isAgente = msg.remetente === "agente";
               const fotosDirect = fotosDoDireto(msg);
               const texto = fotosDirect.length ? textoSemAvisoDeFoto(msg.content) : msg.content;
               return (
                 <div key={msg.id} className={`flex ${isAgente ? "justify-end" : "justify-start"}`}>
                   <div className={`max-w-[85%] sm:max-w-[70%] flex flex-col gap-1 ${isAgente ? "items-end" : "items-start"}`}>
+                    {msg.citado_texto && (
+                      <div className="max-w-[260px] px-3 py-1.5 rounded-xl border-l-4 border-gray-300 bg-gray-100 text-[11px] text-gray-600 truncate">
+                        ↩ {msg.citado_texto}
+                      </div>
+                    )}
                     {!fotosDirect.length && msg.media_url && msg.media_tipo === "foto" ? (
                       <div className="flex flex-col gap-1">
                         <img
@@ -1222,6 +1340,21 @@ function CentralChatInner() {
                       <span className="text-[13px] text-gray-500">
                         {new Date(msg.created_at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "")}
                       </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModoNota(false);
+                          setRespondendo({
+                            id: msg.canal_msg_id ?? null,
+                            trecho: (msg.content || "Mídia").slice(0, 200),
+                            autor: isAgente ? (msg.enviado_por_humano ? "você" : "IA") : (selectedLead?.nome?.split(" ")[0] || "cliente"),
+                          });
+                          inputRef.current?.focus();
+                        }}
+                        className="flex items-center gap-0.5 text-[10px] font-black uppercase tracking-wider text-gray-400 hover:text-red-600"
+                      >
+                        <Reply size={11} /> Responder
+                      </button>
                       <StatusMensagem
                         status={msg.status_envio}
                         erro={msg.erro_envio}
@@ -1242,7 +1375,7 @@ function CentralChatInner() {
 
           {/* Input */}
           <div className="bg-white border-t border-gray-100 px-4 md:px-6 py-4 flex-shrink-0">
-            {!modoHumano && (
+            {!modoHumano && !modoNota && (
               <div className="mb-3 flex items-center justify-between px-1">
                 <p className="text-[9px] text-gray-400 font-bold uppercase tracking-widest">
                   A IA está respondendo. Assuma a conversa para enviar uma mensagem.
@@ -1273,6 +1406,69 @@ function CentralChatInner() {
                 aoEnviarModelo={(m) => despachar([{ corpo: { tipo: "modelo", modelo: m.nome }, texto: m.texto }], { modelo: true })}
               />
             )}
+            {gravando && podeGravar && (
+              <GravadorAudio
+                aoCancelar={() => setGravando(false)}
+                aoTerminar={(arq) => { setGravando(false); setAnexo(arq); }}
+              />
+            )}
+            {respondendo && (
+              <div className="mb-2 flex items-start gap-2 px-3 py-2 rounded-2xl bg-gray-50 border-l-4 border-red-500">
+                <div className="flex-1 min-w-0">
+                  <p className="text-[10px] font-black text-red-600">Respondendo a {respondendo.autor}</p>
+                  <p className="text-[11px] text-gray-600 truncate">{respondendo.trecho}</p>
+                </div>
+                <button type="button" onClick={() => setRespondendo(null)} className="p-1 rounded-lg text-gray-400 hover:bg-white" aria-label="Cancelar resposta"><X size={14} /></button>
+              </div>
+            )}
+            {buscaRR !== null && (
+              <ListaRespostas
+                busca={buscaRR}
+                lista={rr.lista}
+                nomeCliente={selectedLead?.nome ?? null}
+                nomeLoja={nomeLoja}
+                isDono={!isVendedor}
+                aoEscolher={(t) => mudarTexto(t)}
+                aoGerenciar={() => setGerenciandoRR(true)}
+              />
+            )}
+            <div className="mb-2 flex items-center gap-1 flex-wrap">
+              {notasInt.disponivel !== false && (
+                <button
+                  type="button"
+                  onClick={() => alternarModo(!modoNota)}
+                  disabled={!selectedLead}
+                  className={`h-8 px-2.5 rounded-xl flex items-center gap-1 text-[10px] font-black uppercase tracking-wider ${modoNota ? "bg-amber-400 text-amber-950" : "text-gray-500 hover:bg-gray-100"}`}
+                  title="Nota interna: só a equipe vê"
+                >
+                  <Lock size={12} /> Nota
+                </button>
+              )}
+              {!modoNota && <SeletorEmoji aoEscolher={inserirNoCampo} />}
+              {!modoNota && podeGravar && (
+                <button
+                  type="button"
+                  onClick={() => setGravando(true)}
+                  disabled={!infoCanal.canal || prazoBloqueado || gravando || !!anexo}
+                  className="w-8 h-8 rounded-xl flex items-center justify-center text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40"
+                  title="Gravar áudio"
+                  aria-label="Gravar áudio"
+                >
+                  <Mic size={16} />
+                </button>
+              )}
+              {!modoNota && !isVendedor && selectedLead && (
+                <button
+                  type="button"
+                  onClick={() => setTransferindo(true)}
+                  className="h-8 px-2.5 rounded-xl flex items-center gap-1 text-[10px] font-black uppercase tracking-wider text-gray-500 hover:bg-gray-100"
+                  title="Transferir para um vendedor da loja"
+                >
+                  <ArrowRightLeft size={12} /> Transferir
+                </button>
+              )}
+              {modoNota && <span className="text-[10px] font-bold text-amber-700">Nota interna: só a equipe vê. Enter salva.</span>}
+            </div>
             <div className="flex items-end gap-2 md:gap-3">
               <input
                 ref={arquivoRef}
@@ -1284,7 +1480,7 @@ function CentralChatInner() {
               <div className="flex gap-1">
                 <button
                   onClick={() => arquivoRef.current?.click()}
-                  disabled={!infoCanal.canal || prazoBloqueado}
+                  disabled={!infoCanal.canal || prazoBloqueado || modoNota}
                   className="w-10 h-12 rounded-2xl flex items-center justify-center text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40"
                   title="Anexar foto, vídeo, áudio ou PDF"
                   aria-label="Anexar arquivo"
@@ -1293,7 +1489,7 @@ function CentralChatInner() {
                 </button>
                 <button
                   onClick={() => setEscolhendoCarro(true)}
-                  disabled={!infoCanal.canal || prazoBloqueado}
+                  disabled={!infoCanal.canal || prazoBloqueado || modoNota}
                   className="w-10 h-12 rounded-2xl flex items-center justify-center text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40"
                   title="Enviar carro do estoque"
                   aria-label="Enviar carro do estoque"
@@ -1302,7 +1498,9 @@ function CentralChatInner() {
                 </button>
               </div>
               <div className={`flex-1 min-w-0 rounded-2xl border px-4 py-3 transition-colors ${
-                modoHumano
+                modoNota
+                  ? "bg-amber-50 border-amber-300"
+                  : modoHumano
                   ? "bg-gray-50 border-gray-100"
                   : "bg-gray-50/50 border-gray-100 opacity-60"
               }`}>
@@ -1314,18 +1512,19 @@ function CentralChatInner() {
                 )}
                 <textarea
                   value={input}
-                  onChange={(e) => setInput(e.target.value)}
+                  ref={inputRef}
+                  onChange={(e) => mudarTexto(e.target.value)}
                   onKeyDown={handleKeyDown}
-                  onFocus={() => { if (!modoHumano) assumirConversa(); }}
-                  disabled={prazoBloqueado}
-                  placeholder={prazoBloqueado ? "Prazo de 7 dias encerrado" : modoHumano ? "Digite sua mensagem...  (Enter para enviar)" : "Clique para assumir e digitar..."}
+                  onFocus={() => { if (!modoHumano && !modoNota) assumirConversa(); }}
+                  disabled={prazoBloqueado && !modoNota}
+                  placeholder={modoNota ? "Nota para a equipe (não vai ao cliente)..." : prazoBloqueado ? "Prazo de 7 dias encerrado" : modoHumano ? "Digite sua mensagem...  (Enter para enviar, / para respostas rápidas)" : "Clique para assumir e digitar..."}
                   rows={1}
                   className="w-full bg-transparent outline-none resize-none text-sm text-gray-900 placeholder:text-gray-300 font-medium max-h-32"
                 />
               </div>
               <button
                 onClick={enviar}
-                disabled={!input.trim() || sending || prazoBloqueado}
+                disabled={!input.trim() || (!modoNota && (sending || prazoBloqueado))}
                 className="w-12 h-12 bg-red-600 hover:bg-red-700 text-white rounded-2xl flex items-center justify-center transition-all shadow-lg shadow-red-600/20 disabled:opacity-40 disabled:cursor-not-allowed hover:scale-105 active:scale-95"
               >
                 {sending
@@ -1356,6 +1555,30 @@ function CentralChatInner() {
       )}
       {escolhendoCarro && selectedLead && (
         <EnviarCarro leadId={selectedLead.id} aoFechar={() => setEscolhendoCarro(false)} aoEnviar={(itens) => despachar(itens)} />
+      )}
+
+      {transferindo && selectedLead && effectiveUserId && (
+        <TransferirConversa
+          tenantId={effectiveUserId}
+          leadId={selectedLead.id}
+          vendedorAtualId={selectedLead.vendedor_id ?? null}
+          aoFechar={() => setTransferindo(false)}
+          aoTransferir={(v, nota) => {
+            setTransferindo(false);
+            const leadId = selectedLead.id;
+            setSelectedLead((prev) => prev ? { ...prev, vendedor_id: v.id } : prev);
+            setLeads((prev) => prev.map((l) => l.id === leadId ? { ...l, vendedor_id: v.id } : l));
+            if (nota) notasInt.adicionar(nota);
+          }}
+        />
+      )}
+      {gerenciandoRR && effectiveUserId && (
+        <GerenciarRespostas
+          tenantId={effectiveUserId}
+          lista={rr.lista}
+          recarregar={rr.recarregar}
+          aoFechar={() => setGerenciandoRR(false)}
+        />
       )}
 
       {/* Lightbox — foto ampliada (clique fora ou Esc para fechar) */}

@@ -33,3 +33,18 @@ Corpo com 1 variável: `{{1}}` = loja. Com 2: `{{1}}` = primeiro nome do cliente
 
 ## Testes
 `npx tsx scripts/test-chat-envio.ts` · `npx tsx scripts/test-chat-canal.ts`
+
+## Produtividade (etapa C, migration 081 — NÃO aplicada)
+- **Respostas rápidas** (`respostas_rapidas`): "/" no campo abre a lista e INSERE, não envia.
+  `{nome}` e `{loja}` trocados na hora. Dono edita; vendedor só lê (RLS).
+- **Nota interna** (`mensagens_internas`): nunca vai para `mensagens`, logo não chega à IA,
+  ao cliente, às não lidas nem aos follow-ups. Vendedor do lead pode escrever.
+- **Citação**: texto na Meta usa `context.message_id` quando a mensagem original tem
+  `canal_msg_id`; senão (Avisa, Instagram, Messenger, ou id ausente) o trecho vai no texto
+  (`“trecho”` + quebra). Só vale para texto: anexo, carro e modelo saem sem citação.
+  O trecho gravado fica em `mensagens.citado_texto`.
+- **Transferir** (`POST /api/chat/transferir`, só dono): troca `leads.vendedor_id`, grava nota
+  automática "transferido por X para Y" e manda push ao vendedor.
+- **Áudio**: gravação no navegador vira anexo (prévia + regra do canal). Chrome grava WebM,
+  que o WhatsApp recusa; Safari (M4A) e Firefox (Ogg) passam.
+- Rascunho: localStorage por conversa e por modo (mensagem / nota).

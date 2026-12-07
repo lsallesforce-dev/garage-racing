@@ -18,9 +18,23 @@ import { aplicarStatusPendente } from "@/lib/chat-status";
 
 export const maxDuration = 60;
 
-type Saida = { resultado: ResultadoEnvio; content: string; media_url?: string; media_tipo?: string };
+type Saida = { resultado: ResultadoEnvio; content: string; media_url?: string; media_tipo?: string; citado?: string };
 
 class Recusa extends Error {}
+
+/** Resposta citada: o id do canal só vale se a mensagem for DESTE lead. */
+async function respostaCitada(corpo: any, leadId: string): Promise<{ id?: string; trecho: string } | undefined> {
+  const trecho = String(corpo?.responde_a?.trecho ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+  if (!trecho) return undefined;
+  const canalId = String(corpo.responde_a.canal_msg_id ?? "");
+  let id: string | undefined;
+  if (canalId && /^[\w.:=+-]{1,200}$/.test(canalId)) {
+    const { data } = await supabaseAdmin.from("mensagens").select("id")
+      .eq("lead_id", leadId).eq("canal_msg_id", canalId).limit(1);
+    if (data?.[0]) id = canalId;
+  }
+  return { id, trecho };
+}
 
 async function despachar(c: ContextoEnvio, corpo: any, leadId: string, userId: string): Promise<Saida> {
   const tipo = corpo.tipo ?? "texto";
@@ -28,7 +42,8 @@ async function despachar(c: ContextoEnvio, corpo: any, leadId: string, userId: s
   if (tipo === "texto") {
     const texto = String(corpo.message ?? "").trim();
     if (!texto) throw new Recusa("Mensagem vazia.");
-    return { resultado: await enviarTextoCanal(c, texto), content: texto };
+    const citada = await respostaCitada(corpo, leadId);
+    return { resultado: await enviarTextoCanal(c, texto, citada), content: texto, citado: citada?.trecho };
   }
 
   if (tipo === "anexo") {
@@ -94,13 +109,14 @@ async function despachar(c: ContextoEnvio, corpo: any, leadId: string, userId: s
 // Sem a migration 080 as colunas de status não existem; e um `media_tipo` novo
 // pode ser recusado pelo banco. A mensagem já saiu: grava com o que der.
 async function gravar(linha: Record<string, unknown>) {
-  const { canal_msg_id, status_envio: _s, ...semStatus } = linha;
+  const { citado_texto: _c, ...semCitado } = linha;
+  const { canal_msg_id, status_envio: _s, ...semStatus } = semCitado;
   const { media_tipo: _t, ...minima } = semStatus;
   let ultimoErro = "";
-  for (const tentativa of [linha, semStatus, minima]) {
+  for (const tentativa of [linha, semCitado, semStatus, minima]) {
     const { data, error } = await supabaseAdmin.from("mensagens").insert(tentativa).select("*").single();
     if (!error) {
-      if (canal_msg_id && tentativa === linha) await aplicarStatusPendente(String(canal_msg_id));
+      if (tentativa.canal_msg_id) await aplicarStatusPendente(String(tentativa.canal_msg_id));
       return data;
     }
     ultimoErro = error.message;
@@ -125,7 +141,7 @@ export async function POST(req: NextRequest) {
     const prazo = prazoDiretoEncerrado(c);
     if (prazo) return NextResponse.json({ success: false, error: prazo }, { status: 400 });
 
-    const { resultado, content, media_url, media_tipo } = await despachar(c, corpo, leadId, userId);
+    const { resultado, content, media_url, media_tipo, citado } = await despachar(c, corpo, leadId, userId);
     if (!resultado.ok) {
       return NextResponse.json({ success: false, error: resultado.erro ?? "O envio falhou." }, { status: 502 });
     }
@@ -137,6 +153,7 @@ export async function POST(req: NextRequest) {
         remetente: "agente",
         enviado_por_humano: true, // enviado pelo vendedor via painel (não é a IA)
         ...(media_url ? { media_url, media_tipo } : {}),
+        ...(citado ? { citado_texto: citado } : {}),
         status_envio: "enviada",
         canal_msg_id: resultado.id ?? null,
       }),

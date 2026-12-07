@@ -144,7 +144,7 @@ export async function sendMetaMessage(
   phone: string,
   message: string,
   creds?: Partial<MetaCreds>,
-  options?: { split?: boolean }
+  options?: { split?: boolean; replyToId?: string }
 ): Promise<any> {
   const c = resolveCreds(creds);
   if (!c) {
@@ -164,6 +164,8 @@ export async function sendMetaMessage(
       to: formatPhone(phone),
       type: "text",
       text: { body: partes[i], preview_url: false },
+      // Resposta citada (só a primeira parte): o cliente vê o balão original em cima.
+      ...(i === 0 && options?.replyToId ? { context: { message_id: options.replyToId } } : {}),
     }, c.accessToken);
   }
   return last;

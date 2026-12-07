@@ -34,6 +34,12 @@ const APELIDOS: Record<string, string> = {
   "audio/x-aac": "audio/aac", "image/jpg": "image/jpeg",
 };
 
+/** Resposta citada sem o recurso nativo: o trecho vai no próprio texto. */
+export function textoCitado(trecho: string, texto: string): string {
+  const curto = trecho.replace(/\s+/g, " ").trim().slice(0, 160);
+  return `“${curto}”\n${texto}`;
+}
+
 export const mimeNormalizado = (mime: string): string => {
   const m = String(mime ?? "").toLowerCase().split(";")[0].trim();
   return APELIDOS[m] ?? m;
