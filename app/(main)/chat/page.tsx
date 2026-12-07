@@ -9,10 +9,16 @@ import { useNaoLidas } from "@/components/NaoLidas";
 import { origemCfg } from "@/lib/origens";
 import { fotosDoDireto, textoSemAvisoDeFoto, temMarcaDeCarro, partesDoTexto } from "@/lib/midia-chat";
 import type { CarroDaMarca } from "@/lib/post-direct";
+import { janelaFechada } from "@/lib/chat-envio";
+import { useEnvio, itemDeReenvio, type ItemEnvio } from "@/components/chat/useEnvio";
+import {
+  useInfoCanal, prepararArquivo, PreviaAnexo, EnviarCarro,
+  StatusMensagem, BolhaPendente, AvisoJanela,
+} from "@/components/chat/EnvioUI";
 import {
   Send, MessageSquare, Phone, Bot, ArrowLeft,
   Search, User, Zap, ChevronDown, Trash2, Kanban, X, Mic, Car,
-  Bell, BellOff, Volume2, VolumeX,
+  Bell, BellOff, Volume2, VolumeX, Paperclip, FileText,
 } from "lucide-react";
 
 type UltimaMensagem = {
@@ -49,8 +55,11 @@ type Mensagem = {
   remetente: "usuario" | "agente";
   created_at: string;
   media_url?: string | null;
-  media_tipo?: "foto" | "video" | "audio" | null;
+  media_tipo?: "foto" | "video" | "audio" | "documento" | null;
   enviado_por_humano?: boolean;
+  // Migration 080 — ausentes enquanto não for aplicada.
+  status_envio?: string | null;
+  erro_envio?: string | null;
 };
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; dot: string }> = {
@@ -146,7 +155,9 @@ function CentralChatInner() {
   const [selectedLead, setSelectedLead] = useState<Lead | null>(null);
   const [mensagens, setMensagens] = useState<Mensagem[]>([]);
   const [input, setInput] = useState("");
-  const [sending, setSending] = useState(false);
+  const [anexo, setAnexo] = useState<File | null>(null);
+  const [escolhendoCarro, setEscolhendoCarro] = useState(false);
+  const arquivoRef = useRef<HTMLInputElement>(null);
   const [topoFeedback, setTopoFeedback] = useState(false);
   const [loadingMsgs, setLoadingMsgs] = useState(false);
   const [showChat, setShowChat] = useState(false);
@@ -356,7 +367,7 @@ function CentralChatInner() {
       setMensagens((prev) => {
         const nova = data as Mensagem[];
         // A foto do direct entra na linha depois dela: media_url também conta.
-        if (prev.length === nova.length && prev.every((m, i) => m.id === nova[i].id && m.media_url === nova[i].media_url)) {
+        if (prev.length === nova.length && prev.every((m, i) => m.id === nova[i].id && m.media_url === nova[i].media_url && m.status_envio === nova[i].status_envio)) {
           return prev;
         }
         return nova;
@@ -450,6 +461,8 @@ function CentralChatInner() {
   }, [leads]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
+    setAnexo(null);
+    setEscolhendoCarro(false);
     if (!selectedLead) return;
     carregarMensagens(selectedLead.id);
   }, [selectedLead?.id, carregarMensagens]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -577,32 +590,45 @@ function CentralChatInner() {
   const prazo = canalConversa && canalConversa !== "whatsapp" ? prazoMeta(ultimaDoCliente, agora) : null;
   const prazoBloqueado = prazo?.faixa === "bloqueado";
 
-  const enviar = async () => {
-    if (!input.trim() || !selectedLead || sending || prazoBloqueado) return;
-    const texto = input.trim();
-    setInput("");
-    setSending(true);
+  const aoEnviarMensagem = useCallback((leadId: string, nova: Mensagem) => {
+    setMensagens((prev) => prev.some((m) => m.id === nova.id) || (prev[0] && prev[0].lead_id !== leadId) ? prev : [...prev, nova]);
+  }, []);
+  const { pendentes, enviar: enfileirar, tentarDeNovo, descartar } = useEnvio(aoEnviarMensagem);
+  const pendentesDaConversa = pendentes.filter((p) => p.leadId === selectedLead?.id);
+  const sending = pendentesDaConversa.some((p) => p.estado === "enviando");
+
+  // WhatsApp pela Meta: texto livre só chega até 24h depois do cliente (Avisa não tem essa regra).
+  const infoCanal = useInfoCanal(selectedLead?.id ?? null);
+  const fora24h = !loadingMsgs && mensagens[0]?.lead_id === selectedLead?.id
+    && janelaFechada(infoCanal.canal, ultimaDoCliente, agora);
+
+  const despachar = async (itens: ItemEnvio[], opts?: { modelo?: boolean }) => {
+    if (!selectedLead || prazoBloqueado) return false;
+    if (fora24h && !opts?.modelo && !confirm("O cliente não escreve há mais de 24h: pela regra da Meta, essa mensagem não vai chegar. Tentar mesmo assim?")) return false;
+    const leadId = selectedLead.id;
     // Assume automaticamente ao enviar
     if (!selectedLead.em_atendimento_humano) await assumirConversa();
-    try {
-      const res = await fetch("/api/chat/send", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone: selectedLead.wa_id, message: texto, lead_id: selectedLead.id }),
-      });
-      if (!res.ok) {
-        // O Instagram tem prazo pra responder (24h / 7 dias): o motivo vem do servidor.
-        const corpo = await res.json().catch(() => null);
-        if (corpo?.error) alert(corpo.error);
-        throw new Error(corpo?.error || "Falha ao enviar");
-      }
-    } catch (err) {
-      console.error(err);
-      setInput(texto);
-    } finally {
-      setSending(false);
-    }
+    enfileirar(leadId, itens);
+    return true;
   };
+
+  const enviar = async () => {
+    const texto = input.trim();
+    if (!texto || sending) return;
+    setInput("");
+    const foi = await despachar([{ corpo: { tipo: "texto", message: texto }, texto }]);
+    if (!foi) setInput(texto);
+  };
+
+  const escolherArquivo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const arquivo = e.target.files?.[0];
+    e.target.value = "";
+    if (arquivo) setAnexo(await prepararArquivo(arquivo));
+  };
+
+  useEffect(() => {
+    if (pendentesDaConversa.length) messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [pendentesDaConversa.length]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); enviar(); }
@@ -1104,7 +1130,7 @@ function CentralChatInner() {
               <div className="flex items-center justify-center h-full">
                 <div className="w-8 h-8 border-4 border-gray-100 border-t-red-600 rounded-full animate-spin" />
               </div>
-            ) : mensagens.length === 0 ? (
+            ) : mensagens.length === 0 && !pendentesDaConversa.length ? (
               <div className="flex flex-col items-center justify-center h-full text-center">
                 <MessageSquare size={40} className="text-gray-200 mb-4" />
                 <p className="text-[10px] font-black uppercase text-gray-300 tracking-widest">Sem mensagens ainda.</p>
@@ -1136,6 +1162,12 @@ function CentralChatInner() {
                         className="max-w-[260px] rounded-2xl shadow-md"
                         preload="metadata"
                       />
+                    ) : !fotosDirect.length && msg.media_url && msg.media_tipo === "audio" ? (
+                      <audio src={msg.media_url} controls preload="none" className="max-w-[260px]" />
+                    ) : !fotosDirect.length && msg.media_url && msg.media_tipo === "documento" ? (
+                      <a href={msg.media_url} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 px-4 py-3 rounded-2xl bg-slate-900 text-white text-sm underline">
+                        <FileText size={18} /> Abrir PDF
+                      </a>
                     ) : (
                       <>
                       {fotosDirect.map((url) => (
@@ -1181,7 +1213,7 @@ function CentralChatInner() {
                     {!fotosDirect.length && msg.media_url && msg.media_tipo && msg.content && (
                       <div className="text-[11px] text-gray-500 px-1 max-w-[260px] truncate">{msg.content}</div>
                     )}
-                    <div className="flex items-center gap-1.5 px-1">
+                    <div className="flex flex-wrap items-center gap-1.5 px-1">
                       {isAgente && (
                         <span className={`text-[13px] font-bold uppercase tracking-wider ${msg.enviado_por_humano ? "text-orange-500" : "text-gray-500"}`}>
                           {msg.enviado_por_humano ? "Humano" : "IA"}
@@ -1190,11 +1222,21 @@ function CentralChatInner() {
                       <span className="text-[13px] text-gray-500">
                         {new Date(msg.created_at).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(",", "")}
                       </span>
+                      <StatusMensagem
+                        status={msg.status_envio}
+                        erro={msg.erro_envio}
+                        // Já reenviada com sucesso: some o botão, pra não duplicar.
+                        aoReenviar={itemDeReenvio(msg) && !mensagens.some((m) => m.created_at > msg.created_at && m.content === msg.content && m.status_envio !== "falhou")
+                          ? () => despachar([itemDeReenvio(msg)!]) : undefined}
+                      />
                     </div>
                   </div>
                 </div>
               );
             })}
+            {!loadingMsgs && pendentesDaConversa.map((p) => (
+              <BolhaPendente key={p.localId} p={p} aoReenviar={() => tentarDeNovo(p.localId)} aoDescartar={() => descartar(p.localId)} />
+            ))}
             <div ref={messagesEndRef} />
           </div>
 
@@ -1224,8 +1266,42 @@ function CentralChatInner() {
                   : `Passaram ${Math.floor(prazo.horas)}h desde a última mensagem do cliente. A Meta pode recusar a resposta (o prazo normal é de 24h).`}
               </div>
             )}
-            <div className="flex items-end gap-3">
-              <div className={`flex-1 rounded-2xl border px-4 py-3 transition-colors ${
+            {fora24h && (
+              <AvisoJanela
+                info={infoCanal}
+                ocupado={sending}
+                aoEnviarModelo={(m) => despachar([{ corpo: { tipo: "modelo", modelo: m.nome }, texto: m.texto }], { modelo: true })}
+              />
+            )}
+            <div className="flex items-end gap-2 md:gap-3">
+              <input
+                ref={arquivoRef}
+                type="file"
+                accept="image/*,video/mp4,audio/*,application/pdf"
+                className="hidden"
+                onChange={escolherArquivo}
+              />
+              <div className="flex gap-1">
+                <button
+                  onClick={() => arquivoRef.current?.click()}
+                  disabled={!infoCanal.canal || prazoBloqueado}
+                  className="w-10 h-12 rounded-2xl flex items-center justify-center text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40"
+                  title="Anexar foto, vídeo, áudio ou PDF"
+                  aria-label="Anexar arquivo"
+                >
+                  <Paperclip size={18} />
+                </button>
+                <button
+                  onClick={() => setEscolhendoCarro(true)}
+                  disabled={!infoCanal.canal || prazoBloqueado}
+                  className="w-10 h-12 rounded-2xl flex items-center justify-center text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40"
+                  title="Enviar carro do estoque"
+                  aria-label="Enviar carro do estoque"
+                >
+                  <Car size={18} />
+                </button>
+              </div>
+              <div className={`flex-1 min-w-0 rounded-2xl border px-4 py-3 transition-colors ${
                 modoHumano
                   ? "bg-gray-50 border-gray-100"
                   : "bg-gray-50/50 border-gray-100 opacity-60"
@@ -1273,6 +1349,13 @@ function CentralChatInner() {
             Escolha uma conversa na barra lateral para ver o histórico.
           </p>
         </div>
+      )}
+
+      {anexo && selectedLead && infoCanal.canal && (
+        <PreviaAnexo arquivo={anexo} canal={infoCanal.canal} aoFechar={() => setAnexo(null)} aoEnviar={(item) => despachar([item])} />
+      )}
+      {escolhendoCarro && selectedLead && (
+        <EnviarCarro leadId={selectedLead.id} aoFechar={() => setEscolhendoCarro(false)} aoEnviar={(itens) => despachar(itens)} />
       )}
 
       {/* Lightbox — foto ampliada (clique fora ou Esc para fechar) */}
