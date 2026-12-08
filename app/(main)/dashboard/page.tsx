@@ -739,7 +739,7 @@ export default function Dashboard() {
                 </div>
                 {etapaFiltro && (
                   <span className={`text-[9px] font-black uppercase tracking-widest px-2.5 py-1 rounded-full ${ETAPA_CONFIG[etapaFiltro].bg} ${ETAPA_CONFIG[etapaFiltro].color}`}>
-                    Filtro: {etapaFiltro.charAt(0) + etapaFiltro.slice(1).toLowerCase()}
+                    Filtro: {data?.etapas.find(e => e.etapa === etapaFiltro)?.label ?? etapaFiltro}
                   </span>
                 )}
               </div>
@@ -796,7 +796,7 @@ export default function Dashboard() {
                           {timeAgo(lead.updated_at)}
                         </span>
                         <span className={`text-[8px] font-black uppercase tracking-widest px-1.5 py-0.5 rounded-full ${etCfg.bg} ${etCfg.color} hidden sm:block`}>
-                          {lead.etapa_funil.charAt(0) + lead.etapa_funil.slice(1).toLowerCase()}
+                          {data?.etapas.find(e => e.etapa === lead.etapa_funil)?.label ?? lead.etapa_funil}
                         </span>
                         <button
                           onClick={() => router.push(`/chat?wa_id=${lead.wa_id}`)}

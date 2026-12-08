@@ -2,6 +2,7 @@
 // Retorna todos os dados necessários para o Super Funil de Vendas do Dashboard.
 // Uma única chamada substitui os 3 fetches separados do dashboard antigo.
 
+import { carregarFunil } from "@/lib/funil";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, getEffectiveUserId } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -231,10 +232,11 @@ export async function GET(req: NextRequest) {
   // ── Etapas do Funil ───────────────────────────────────────────────────────────
   type Etapa = "NOVO" | "INTERESSADO" | "AGENDADO" | "VENDIDO" | "PERDIDO";
   const ETAPAS_ORDER: Etapa[] = ["NOVO", "INTERESSADO", "AGENDADO", "VENDIDO", "PERDIDO"];
-  const ETAPAS_LABELS: Record<Etapa, string> = {
-    NOVO: "Novo", INTERESSADO: "Interessado",
-    AGENDADO: "Agendado", VENDIDO: "Vendido", PERDIDO: "Perdido",
-  };
+  // Rótulo que a loja escolheu. Contagem e ordem seguem as etapas do sistema.
+  const funil = await carregarFunil(supabaseAdmin, userId);
+  const ETAPAS_LABELS = Object.fromEntries(
+    funil.etapas.filter(e => e.chave).map(e => [e.chave!, e.nome]),
+  ) as Record<Etapa, string>;
 
   const etapaMap: Record<string, { count: number; valor: number }> = {};
   for (const e of ETAPAS_ORDER) etapaMap[e] = { count: 0, valor: 0 };

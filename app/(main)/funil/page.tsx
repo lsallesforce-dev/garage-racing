@@ -3,16 +3,19 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { supabase } from "@/lib/supabase";
 import { useRouter } from "next/navigation";
-import { Phone, Car, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Loader2, Tag, X, Pencil, StickyNote, Trash2, Check } from "lucide-react";
+import { Phone, Car, ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Loader2, Tag, X, Pencil, StickyNote, Trash2, Check, Settings2 } from "lucide-react";
+import { useUserRole } from "@/components/SidebarWrapper";
+import { EditorFunil } from "@/components/funil/EditorFunil";
+import { carregarFunil, etapaDoLead, montarEtapas, type Etapa, type EtapaSistema } from "@/lib/funil";
 
-type Etapa = "NOVO" | "INTERESSADO" | "AGENDADO" | "VENDIDO" | "PERDIDO";
 type Etiqueta = "EM_NEGOCIACAO" | "PROPOSTA_ENVIADA" | "EM_APROVACAO" | "VISITA_CONFIRMADA";
 
 interface Lead {
   id: string;
   nome: string | null;
   wa_id: string;
-  etapa_funil: Etapa;
+  etapa_funil: string;
+  etapa_custom_id?: string | null;
   status: string;
   resumo_negociacao: string | null;
   nota: string | null;
@@ -28,15 +31,14 @@ const ETIQUETAS: { value: Etiqueta; label: string; bg: string; text: string; bor
   { value: "VISITA_CONFIRMADA",label: "Visita Confirmada",bg: "bg-green-100",  text: "text-green-700",  border: "border-green-300"  },
 ];
 
-const COLUNAS: { etapa: Etapa; label: string; cor: string; bg: string }[] = [
-  { etapa: "NOVO",       label: "Novo",       cor: "text-gray-600",  bg: "bg-gray-100"   },
-  { etapa: "INTERESSADO",label: "Interessado", cor: "text-blue-600",  bg: "bg-blue-50"    },
-  { etapa: "AGENDADO",   label: "Agendado",   cor: "text-amber-600", bg: "bg-amber-50"   },
-  { etapa: "VENDIDO",    label: "Vendido",    cor: "text-green-600", bg: "bg-green-50"   },
-  { etapa: "PERDIDO",    label: "Perdido",    cor: "text-red-500",   bg: "bg-red-50"     },
-];
-
-const ORDEM: Etapa[] = ["NOVO", "INTERESSADO", "AGENDADO", "VENDIDO", "PERDIDO"];
+const CORES: Record<EtapaSistema, { cor: string; bg: string }> = {
+  NOVO:        { cor: "text-gray-600",  bg: "bg-gray-100" },
+  INTERESSADO: { cor: "text-blue-600",  bg: "bg-blue-50"  },
+  AGENDADO:    { cor: "text-amber-600", bg: "bg-amber-50" },
+  VENDIDO:     { cor: "text-green-600", bg: "bg-green-50" },
+  PERDIDO:     { cor: "text-red-500",   bg: "bg-red-50"   },
+};
+const COR_DA_LOJA = { cor: "text-violet-600", bg: "bg-violet-50" };
 
 function fmtData(iso: string) {
   return new Date(iso).toLocaleDateString("pt-BR", { day: "2-digit", month: "short" });
@@ -58,15 +60,27 @@ export default function FunilPage() {
   const [notaTemp, setNotaTemp] = useState("");
   const [confirmExcluir, setConfirmExcluir] = useState<string | null>(null);
   const LIMIT = 200;
+  const { isVendedor } = useUserRole();
+  const [etapas, setEtapas] = useState<Etapa[]>(() => montarEtapas([]));
+  const [funilDisponivel, setFunilDisponivel] = useState(false);
+  const [tenantId, setTenantId] = useState<string | null>(null);
+  const [editandoFunil, setEditandoFunil] = useState(false);
+  const [mostrarOcultas, setMostrarOcultas] = useState(false);
 
-  const carregar = useCallback(async () => {
-    setLoading(true);
+  const carregar = useCallback(async (silencioso = false) => {
+    if (!silencioso) setLoading(true);
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return;
 
+    const funil = await carregarFunil(supabase, user.id);
+    setTenantId(user.id);
+    setEtapas(funil.etapas);
+    setFunilDisponivel(funil.disponivel);
+
+    const colunaCustom = funil.disponivel ? ", etapa_custom_id" : "";
     const { data, count } = await supabase
       .from("leads")
-      .select("id, nome, wa_id, etapa_funil, status, resumo_negociacao, nota, created_at, etiqueta, veiculos(marca, modelo, ano)", { count: "exact" })
+      .select(`id, nome, wa_id, etapa_funil${colunaCustom}, status, resumo_negociacao, nota, created_at, etiqueta, veiculos(marca, modelo, ano)`, { count: "exact" })
       .eq("user_id", user.id)
       .order("updated_at", { ascending: false })
       .limit(LIMIT);
@@ -76,7 +90,7 @@ export default function FunilPage() {
     // Leads sem etapa_funil → "NOVO"
     const normalized = (data ?? []).map((l: any) => ({
       ...l,
-      etapa_funil: (l.etapa_funil as Etapa) || "NOVO",
+      etapa_funil: l.etapa_funil || "NOVO",
       veiculos: Array.isArray(l.veiculos) ? l.veiculos[0] ?? null : l.veiculos,
     }));
 
@@ -86,25 +100,31 @@ export default function FunilPage() {
 
   useEffect(() => { carregar(); }, [carregar]);
 
-  async function mover(leadId: string, direcao: "prev" | "next") {
-    const lead = leads.find(l => l.id === leadId);
-    if (!lead) return;
+  // Etapa trocada pelo Chat (outra aba ou outro usuário): atualiza ao voltar pra cá.
+  useEffect(() => {
+    const aoVoltar = () => { if (document.visibilityState === "visible") carregar(true); };
+    document.addEventListener("visibilitychange", aoVoltar);
+    window.addEventListener("focus", aoVoltar);
+    return () => {
+      document.removeEventListener("visibilitychange", aoVoltar);
+      window.removeEventListener("focus", aoVoltar);
+    };
+  }, [carregar]);
 
-    const idx = ORDEM.indexOf(lead.etapa_funil);
-    const novoIdx = direcao === "next" ? idx + 1 : idx - 1;
-    if (novoIdx < 0 || novoIdx >= ORDEM.length) return;
-
-    const novaEtapa = ORDEM[novoIdx];
+  async function mover(leadId: string, destino: Etapa) {
     setMovendo(leadId);
 
     // Optimistic update
-    setLeads(prev => prev.map(l => l.id === leadId ? { ...l, etapa_funil: novaEtapa } : l));
+    setLeads(prev => prev.map(l => l.id !== leadId ? l : destino.chave
+      ? { ...l, etapa_funil: destino.chave, etapa_custom_id: null }
+      : { ...l, etapa_custom_id: destino.valor }));
 
-    await fetch(`/api/leads/${leadId}/etapa`, {
+    const res = await fetch(`/api/leads/${leadId}/etapa`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ etapa: novaEtapa }),
-    });
+      body: JSON.stringify({ etapa: destino.valor }),
+    }).catch(() => null);
+    if (!res?.ok) await carregar(true);
 
     setMovendo(null);
   }
@@ -164,11 +184,16 @@ export default function FunilPage() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const leadsNaEtapa = (etapa: Etapa) => leads.filter(l => l.etapa_funil === etapa);
+  const leadsNaEtapa = (valor: string) => leads.filter(l => etapaDoLead(l, etapas) === valor);
 
-  const totalValor = leads
-    .filter(l => l.etapa_funil === "VENDIDO")
-    .length;
+  const colunas = etapas
+    .filter(e => mostrarOcultas || !e.oculta)
+    .map(e => ({ ...e, ...(e.chave ? CORES[e.chave] : COR_DA_LOJA) }));
+  const emOcultas = etapas.filter(e => e.oculta).reduce((n, e) => n + leadsNaEtapa(e.valor).length, 0);
+  // Mais de 5 colunas não cabem: rola na horizontal.
+  const larga = colunas.length > 5;
+
+  const totalVendidos = leads.filter(l => l.etapa_funil === "VENDIDO").length;
 
   if (loading) {
     return (
@@ -188,29 +213,45 @@ export default function FunilPage() {
             Funil de Vendas
           </h1>
           <p className="text-[10px] font-bold uppercase tracking-[0.3em] text-gray-400">
-            {totalLeads} leads · {totalValor} vendidos
+            {totalLeads} leads · {totalVendidos} vendidos
             {totalLeads > LIMIT && (
               <span className="ml-2 text-amber-500">· exibindo {LIMIT} mais recentes</span>
             )}
           </p>
+          <div className="flex flex-wrap items-center gap-3 mt-3">
+            {!isVendedor && (
+              <button onClick={() => setEditandoFunil(true)}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-gray-200 text-[10px] font-black uppercase tracking-widest text-gray-600 hover:text-red-600 transition">
+                <Settings2 size={12} /> Editar funil
+              </button>
+            )}
+            {etapas.some(e => e.oculta) && (
+              <button onClick={() => setMostrarOcultas(v => !v)}
+                className="text-[10px] font-black uppercase tracking-widest text-gray-400 hover:text-gray-700">
+                {mostrarOcultas ? "Esconder etapas ocultas" : `Mostrar etapas ocultas (${emOcultas} leads)`}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Resumo rápido */}
-        <div className="grid grid-cols-5 gap-2 mb-6">
-          {COLUNAS.map(({ etapa, label, cor, bg }) => (
-            <div key={etapa} className={`${bg} rounded-2xl p-4 text-center`}>
-              <p className={`text-2xl font-black italic ${cor}`}>{leadsNaEtapa(etapa).length}</p>
-              <p className={`text-[9px] font-black uppercase tracking-widest ${cor} opacity-70`}>{label}</p>
+        <div className="grid gap-2 mb-6" style={{ gridTemplateColumns: `repeat(${Math.min(colunas.length, 5)}, minmax(0, 1fr))` }}>
+          {colunas.map(({ valor, nome: label, cor, bg }) => (
+            <div key={valor} className={`${bg} rounded-2xl p-4 text-center min-w-0`}>
+              <p className={`text-2xl font-black italic ${cor}`}>{leadsNaEtapa(valor).length}</p>
+              <p className={`text-[9px] font-black uppercase tracking-widest ${cor} opacity-70 truncate`}>{label}</p>
             </div>
           ))}
         </div>
 
         {/* Kanban */}
-        <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
-          {COLUNAS.map(({ etapa, label, cor, bg }) => {
-            const colLeads = leadsNaEtapa(etapa);
+        <div className={`flex flex-col md:flex-row gap-3 ${larga ? "md:overflow-x-auto pb-2" : ""}`}>
+          {colunas.map(({ valor, nome: label, cor, bg }, idxAtual) => {
+            const colLeads = leadsNaEtapa(valor);
+            const anterior = colunas[idxAtual - 1];
+            const proxima = colunas[idxAtual + 1];
             return (
-              <div key={etapa} className="flex flex-col gap-2">
+              <div key={valor} className={`flex flex-col gap-2 ${larga ? "md:w-[230px] md:shrink-0" : "md:flex-1 md:min-w-0"}`}>
                 {/* Header da coluna */}
                 <div className={`${bg} rounded-xl px-4 py-2.5 flex items-center justify-between`}>
                   <span className={`text-[10px] font-black uppercase tracking-widest ${cor}`}>{label}</span>
@@ -220,10 +261,6 @@ export default function FunilPage() {
                 {/* Cards */}
                 <div className="flex flex-col gap-2 min-h-[120px]">
                   {colLeads.map(lead => {
-                    const idxAtual = ORDEM.indexOf(etapa);
-                    const temPrev = idxAtual > 0;
-                    const temNext = idxAtual < ORDEM.length - 1;
-
                     return (
                       <div key={lead.id} className="bg-white rounded-2xl border border-gray-100 p-5 shadow-sm hover:shadow-md transition-all group">
                         <div className="flex items-start justify-between mb-3 gap-2">
@@ -365,32 +402,32 @@ export default function FunilPage() {
                             ) : (
                               <>
                                 <div className="flex items-center gap-1">
-                                  {temPrev && (
-                                    <button onClick={() => mover(lead.id, "prev")}
+                                  {anterior && (
+                                    <button onClick={() => mover(lead.id, anterior)}
                                       className="w-8 h-8 rounded-lg bg-gray-100 hover:bg-gray-200 flex items-center justify-center transition"
-                                      title={`Mover para ${COLUNAS[idxAtual - 1].label}`}>
+                                      title={`Mover para ${anterior.nome}`}>
                                       <ChevronLeft size={13} className="text-gray-500" />
                                     </button>
                                   )}
-                                  {temNext && (
-                                    <button onClick={() => mover(lead.id, "next")}
+                                  {proxima && (
+                                    <button onClick={() => mover(lead.id, proxima)}
                                       className="w-8 h-8 rounded-lg bg-red-50 hover:bg-red-100 flex items-center justify-center transition"
-                                      title={`Mover para ${COLUNAS[idxAtual + 1].label}`}>
+                                      title={`Mover para ${proxima.nome}`}>
                                       <ChevronRight size={13} className="text-red-500" />
                                     </button>
                                   )}
                                   <div className="flex flex-col gap-0.5 ml-1">
-                                    {temNext && (
-                                      <button onClick={() => mover(lead.id, "next")}
+                                    {proxima && (
+                                      <button onClick={() => mover(lead.id, proxima)}
                                         className="w-7 h-5 rounded bg-red-50 hover:bg-red-100 flex items-center justify-center transition"
-                                        title={`Avançar para ${COLUNAS[idxAtual + 1].label}`}>
+                                        title={`Avançar para ${proxima.nome}`}>
                                         <ChevronUp size={11} className="text-red-500" />
                                       </button>
                                     )}
-                                    {temPrev && (
-                                      <button onClick={() => mover(lead.id, "prev")}
+                                    {anterior && (
+                                      <button onClick={() => mover(lead.id, anterior)}
                                         className="w-7 h-5 rounded bg-gray-100 hover:bg-gray-200 flex items-center justify-center transition"
-                                        title={`Voltar para ${COLUNAS[idxAtual - 1].label}`}>
+                                        title={`Voltar para ${anterior.nome}`}>
                                         <ChevronDown size={11} className="text-gray-500" />
                                       </button>
                                     )}
@@ -415,6 +452,16 @@ export default function FunilPage() {
           })}
         </div>
       </div>
+
+      {editandoFunil && tenantId && (
+        <EditorFunil
+          tenantId={tenantId}
+          etapas={etapas}
+          disponivel={funilDisponivel}
+          aoMudar={() => carregar(true)}
+          aoFechar={() => setEditandoFunil(false)}
+        />
+      )}
 
       {/* Modal Nota */}
       {notaOpen && (
