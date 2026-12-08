@@ -388,6 +388,8 @@ export default function ListaEstoque() {
                         <img
                             src={carro.capa_marketing_url || (carro.fotos?.[0] || 'https://images.unsplash.com/photo-1503376780353-7e6692767b70?q=80&w=2070&auto=format&fit=crop')}
                             alt={carro.modelo}
+                            loading="lazy"
+                            decoding="async"
                             className="w-full h-full object-contain group-hover:scale-110 transition-transform duration-700"
                         />
                         {carro.status_venda === 'VENDIDO' && (

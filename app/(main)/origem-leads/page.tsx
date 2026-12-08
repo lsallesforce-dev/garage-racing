@@ -62,12 +62,13 @@ type Analise = {
   canais: Canal[];
   serie: { bucket: string; total: number; porCanal: Record<string, number> }[];
   heatmap: { total: HeatCell[]; porCanal: Record<string, HeatCell[]> };
-  roi: {
-    disponivel: boolean; motivo?: string; aproximado?: boolean;
-    gasto: number; campanhas: number; impressoes: number;
-    leads: number; vendas: number; cpl: number | null; custoPorVenda: number | null;
-  };
   truncado: boolean;
+};
+
+/** Vem de /api/dashboard/origens/roi, depois do resto da tela (depende da Meta). */
+type Roi = {
+  disponivel: boolean; motivo?: string; aproximado?: boolean;
+  gasto: number; campanhas: number; impressoes: number;
 };
 
 type LeadLinha = {
@@ -153,6 +154,8 @@ function OrigemLeadsInner() {
   const ateUrl = searchParams.get("ate") ?? "";
 
   const [data, setData] = useState<Analise | null>(null);
+  // undefined = carregando; null = falhou. `query` marca de qual período é.
+  const [roi, setRoi] = useState<{ query: string; valor: Roi | null } | null>(null);
   const [loading, setLoading] = useState(true);
   const [erro, setErro] = useState<string | null>(null);
   const [canalHeatmap, setCanalHeatmap] = useState<string>("todos");
@@ -185,7 +188,16 @@ function OrigemLeadsInner() {
     }
   }, [query]);
 
+  const carregarRoi = useCallback(async () => {
+    setRoi(null);
+    const valor = await fetch(`/api/dashboard/origens/roi?${query}`)
+      .then(r => (r.ok ? r.json() : null))
+      .catch(() => null);
+    setRoi({ query, valor });
+  }, [query]);
+
   useEffect(() => { carregar(); }, [carregar]);
+  useEffect(() => { carregarRoi(); }, [carregarRoi]);
 
   function trocarPeriodo(key: PeriodoKey, de?: string, ate?: string) {
     const p = new URLSearchParams({ periodo: key });
@@ -224,6 +236,10 @@ function OrigemLeadsInner() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [canalAberto]);
+
+  const canalMeta = data?.canais.find(c => c.key === "meta_ads");
+  const leadsMeta = canalMeta?.leads ?? 0;
+  const vendasMeta = canalMeta?.vendas ?? 0;
 
   const heatCells = useMemo(() => {
     if (!data) return [];
@@ -271,7 +287,7 @@ function OrigemLeadsInner() {
               </p>
             </div>
           </div>
-          <button onClick={carregar} disabled={loading}
+          <button onClick={() => { carregar(); carregarRoi(); }} disabled={loading}
             className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white border border-gray-100 text-[9px] font-black uppercase tracking-widest text-gray-500 hover:text-gray-900 transition-colors disabled:opacity-40">
             <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
             Atualizar
@@ -637,14 +653,20 @@ function OrigemLeadsInner() {
                 <p className="text-[9px] text-gray-300 font-bold uppercase tracking-widest mb-5">
                   Gasto da conta no período
                 </p>
-                {data.roi.disponivel ? (
+                {roi?.query !== query ? (
+                  <div className="bg-gray-50 rounded-2xl p-4 h-40 animate-pulse" aria-label="Carregando o gasto na Meta" />
+                ) : !roi.valor ? (
+                  <div className="bg-gray-50 rounded-2xl p-6 text-center">
+                    <p className="text-[10px] font-black uppercase tracking-widest text-gray-400">Não deu pra ler o gasto agora</p>
+                  </div>
+                ) : roi.valor.disponivel ? (
                   <>
                     <div className="grid grid-cols-2 gap-3">
                       {[
-                        { l: "Investido", v: formatBRL(data.roi.gasto) },
-                        { l: "Leads Meta", v: String(data.roi.leads) },
-                        { l: "Custo por lead", v: data.roi.cpl != null ? formatBRL(data.roi.cpl) : "—" },
-                        { l: "Custo por venda", v: data.roi.custoPorVenda != null ? formatBRL(data.roi.custoPorVenda) : "—" },
+                        { l: "Investido", v: formatBRL(roi.valor.gasto) },
+                        { l: "Leads Meta", v: String(leadsMeta) },
+                        { l: "Custo por lead", v: leadsMeta > 0 ? formatBRL(Math.round((roi.valor.gasto / leadsMeta) * 100) / 100) : "—" },
+                        { l: "Custo por venda", v: vendasMeta > 0 ? formatBRL(Math.round(roi.valor.gasto / vendasMeta)) : "—" },
                       ].map(k => (
                         <div key={k.l} className="bg-gray-50 rounded-2xl p-4">
                           <p className="text-xl font-black italic tracking-tight text-gray-900 leading-none">{k.v}</p>
@@ -653,7 +675,7 @@ function OrigemLeadsInner() {
                       ))}
                     </div>
                     <p className="text-[9px] font-bold text-gray-300 mt-4">
-                      {data.roi.aproximado
+                      {roi.valor.aproximado
                         ? "Não deu pra ler o gasto da conta na Meta agora: valor aproximado pelo acumulado das campanhas criadas no período."
                         : "Gasto real da conta de anúncios no período (todas as campanhas), direto da Meta. Sem o imposto da recarga."}
                     </p>
@@ -661,14 +683,14 @@ function OrigemLeadsInner() {
                 ) : (
                   <div className="bg-gray-50 rounded-2xl p-6 text-center">
                     <p className="text-[10px] font-black uppercase tracking-widest text-gray-400">
-                      {data.roi.motivo === "sem_token"
+                      {roi.valor.motivo === "sem_token"
                         ? "Conecte o Meta Ads para ver custo por lead"
                         : "Gasto ainda não sincronizado pela Meta"}
                     </p>
                     <p className="text-[9px] font-bold text-gray-300 mt-2">
-                      {data.roi.motivo === "sem_token"
+                      {roi.valor.motivo === "sem_token"
                         ? "Configurações → Portais de Anúncio → Conectar Meta Ads"
-                        : `${data.roi.campanhas} campanha(s) no período, sem valor de gasto retornado pela API`}
+                        : `${roi.valor.campanhas} campanha(s) no período, sem valor de gasto retornado pela API`}
                     </p>
                   </div>
                 )}

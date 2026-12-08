@@ -3,6 +3,7 @@
 // Uma única chamada substitui os 3 fetches separados do dashboard antigo.
 
 import { carregarFunil } from "@/lib/funil";
+import { buscarPaginado } from "@/lib/paginar";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, getEffectiveUserId } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
@@ -17,26 +18,70 @@ const TETO_ORIGENS = 20000;
 
 /** Leads da janela de origem, paginados — devolve no formato do Promise.all. */
 async function buscarOrigens(userId: string, desde: string) {
-  const rows: any[] = [];
-  for (let from = 0; from < TETO_ORIGENS; from += PAGINA) {
-    const { data, error } = await supabaseAdmin.from("leads")
+  const data = await buscarPaginado<any>(
+    (from, to) => supabaseAdmin.from("leads")
       .select("id, origem, etapa_funil, status, veiculos(preco_sugerido, preco_venda_final)")
       .eq("user_id", userId)
       .gte("created_at", desde)
       .order("created_at", { ascending: true })
+      .range(from, to),
+    TETO_ORIGENS,
+    "funil",
+  );
+  return { data };
+}
+
+/**
+ * Mensagens da IA (hoje / semana / mês). Parte dos leads DA LOJA e desce pro
+ * índice (lead_id, created_at). O `count` do PostgREST em `mensagens` com
+ * `leads!inner` varria o índice inteiro das mensagens de todas as lojas: ~1 s
+ * por contagem, três por tela, contra ~15 ms assim.
+ *
+ * `enviado_por_humano=false` exclui o que o gerente digitou depois de assumir a
+ * conversa (a coluna nunca é null).
+ */
+async function contarMsgsIA(userId: string, inicios: Date[]): Promise<number[]> {
+  const desde = new Date(Math.min(...inicios.map(d => d.getTime()))).toISOString();
+  const datas: number[] = [];
+  const extras = inicios.map(() => 0);
+  const lotados: string[] = [];
+
+  for (let from = 0; from < TETO_ORIGENS; from += PAGINA) {
+    const { data, error } = await supabaseAdmin.from("leads")
+      .select("id, mensagens!inner(created_at)")
+      .eq("user_id", userId)
+      .eq("mensagens.remetente", "agente")
+      .eq("mensagens.enviado_por_humano", false)
+      .gte("mensagens.created_at", desde)
+      .order("id")
       .range(from, from + PAGINA - 1);
-    if (error) { console.error("❌ [funil] erro ao paginar origens:", error); break; }
-    const linhas = data ?? [];
-    rows.push(...linhas);
-    if (linhas.length < PAGINA) break;
+    if (error) { console.error("❌ [funil] erro ao contar msgs da IA:", error); break; }
+    for (const l of (data ?? []) as { id: string; mensagens: { created_at: string }[] }[]) {
+      // O teto de linhas também corta a lista embutida: lead com 1000+ é recontado à parte.
+      if (l.mensagens.length >= PAGINA) lotados.push(l.id);
+      else for (const m of l.mensagens) datas.push(new Date(m.created_at).getTime());
+    }
+    if ((data ?? []).length < PAGINA) break;
   }
-  return { data: rows };
+
+  await Promise.all(lotados.flatMap(leadId => inicios.map(async (inicio, i) => {
+    const { count } = await supabaseAdmin.from("mensagens")
+      .select("*", { count: "exact", head: true })
+      .eq("lead_id", leadId)
+      .eq("remetente", "agente")
+      .eq("enviado_por_humano", false)
+      .gte("created_at", inicio.toISOString());
+    extras[i] += count ?? 0;
+  })));
+
+  return inicios.map((inicio, i) => extras[i] + datas.filter(t => t >= inicio.getTime()).length);
 }
 
 type PeriodoTop = "dia" | "semana" | "mes" | "6meses";
 const PERIODOS_TOP: PeriodoTop[] = ["dia", "semana", "mes", "6meses"];
 
 export async function GET(req: NextRequest) {
+  const t0 = Date.now();
   const { user, error: authError } = await requireAuth();
   if (authError) return authError;
   const userId = getEffectiveUserId(user!);
@@ -83,13 +128,12 @@ export async function GET(req: NextRequest) {
     { count: agendamentosMes },
     { count: humanAtivos },
     { data: origensRaw },
-    { count: msgsIAHoje },
-    { count: msgsIASemana },
-    { count: msgsIAMes },
+    [msgsIAHoje, msgsIASemana, msgsIAMes],
     { count: followupsEnviados },
     { count: leadsQuente },
     { data: semAtendimentoRows },
     { data: agendaLeadIds },
+    funil,
   ] = await Promise.all([
     // Todos os leads dos últimos 6 meses com dados do veículo — alimenta o
     // Funil de Vendas (etapas) e "em risco", que NÃO seguem o filtro de período
@@ -164,32 +208,8 @@ export async function GET(req: NextRequest) {
     // Origens dos leads (janela escolhida) — com etapa/status/valor para medir conversão por canal
     buscarOrigens(userId, desdeTop.toISOString()),
 
-    // Mensagens enviadas pela IA — hoje
-    // `enviado_por_humano=false` exclui o que o gerente digitou depois de assumir
-    // a conversa — sem isso, "Msgs da IA" contava trabalho humano como se fosse
-    // automação (a coluna nunca é null: 0 de 37 mil linhas, filtro seguro).
-    supabaseAdmin.from("mensagens")
-      .select("id, leads!inner(user_id)", { count: "exact", head: true })
-      .eq("remetente", "agente")
-      .eq("enviado_por_humano", false)
-      .eq("leads.user_id", userId)
-      .gte("created_at", inicioDia.toISOString()),
-
-    // Mensagens enviadas pela IA — semana
-    supabaseAdmin.from("mensagens")
-      .select("id, leads!inner(user_id)", { count: "exact", head: true })
-      .eq("remetente", "agente")
-      .eq("enviado_por_humano", false)
-      .eq("leads.user_id", userId)
-      .gte("created_at", inicioSemana.toISOString()),
-
-    // Mensagens enviadas pela IA — mês
-    supabaseAdmin.from("mensagens")
-      .select("id, leads!inner(user_id)", { count: "exact", head: true })
-      .eq("remetente", "agente")
-      .eq("enviado_por_humano", false)
-      .eq("leads.user_id", userId)
-      .gte("created_at", inicioMes.toISOString()),
+    // Mensagens enviadas pela IA — hoje, semana e mês numa leitura só
+    contarMsgsIA(userId, [inicioDia, inicioSemana, inicioMes]),
 
     // Leads que receberam pelo menos 1 follow-up da IA
     supabaseAdmin.from("leads")
@@ -217,6 +237,9 @@ export async function GET(req: NextRequest) {
       .not("lead_id", "is", null)
       .gte("created_at", desdeTop.toISOString())
       .limit(TETO_ORIGENS),
+
+    // Rótulos de etapa da loja
+    carregarFunil(supabaseAdmin, userId),
   ]);
 
   const leadsSemAtendimento = (semAtendimentoRows as { lead_id: string }[] | null)?.length ?? 0;
@@ -233,7 +256,6 @@ export async function GET(req: NextRequest) {
   type Etapa = "NOVO" | "INTERESSADO" | "AGENDADO" | "VENDIDO" | "PERDIDO";
   const ETAPAS_ORDER: Etapa[] = ["NOVO", "INTERESSADO", "AGENDADO", "VENDIDO", "PERDIDO"];
   // Rótulo que a loja escolheu. Contagem e ordem seguem as etapas do sistema.
-  const funil = await carregarFunil(supabaseAdmin, userId);
   const ETAPAS_LABELS = Object.fromEntries(
     funil.etapas.filter(e => e.chave).map(e => [e.chave!, e.nome]),
   ) as Record<Etapa, string>;
@@ -357,5 +379,5 @@ export async function GET(req: NextRequest) {
     origens,
     origemResumo,
     periodoTop,
-  });
+  }, { headers: { "Server-Timing": `rota;dur=${Date.now() - t0}` } });
 }
