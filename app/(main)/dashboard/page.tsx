@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { supabase } from "@/lib/supabase";
+import { useUserRole } from "@/components/SidebarWrapper";
 import {
   AlertTriangle, GitBranch, MessageCircle, CalendarCheck,
   Flame, Users, Clock, Car, RefreshCw, Zap
@@ -194,13 +195,15 @@ export default function Dashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [periodoTop]);
 
+  // O id já vem do layout: um getUser aqui era mais uma ida do navegador ao Supabase.
+  const { effectiveUserId } = useUserRole();
+
   useEffect(() => {
-    supabase.auth.getUser().then(({ data: { user } }) => {
-      if (!user) return;
+      if (!effectiveUserId) return;
       supabase
         .from("config_garage")
         .select("nome_empresa, nome_fantasia, trial_ends_at, plano_ativo, plano, plano_vence_em")
-        .eq("user_id", user.id)
+        .eq("user_id", effectiveUserId)
         .order("created_at", { ascending: false })
         .limit(1)
         .then(({ data: rows }) => {
@@ -224,8 +227,7 @@ export default function Dashboard() {
             if (dias <= 7) setDiasVencimento(dias);
           }
         });
-    });
-  }, [carregar]);
+  }, [effectiveUserId]);
 
   // Leads filtrados pelo estágio clicado
   const leadsVisiveis = data

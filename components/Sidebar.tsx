@@ -196,6 +196,7 @@ export const Sidebar = ({
       {!isVendedor && (
         <Link
           href="/erros"
+          prefetch={false}
           onClick={onClose}
           className={`flex items-center gap-3 px-3 py-2 rounded-xl transition-all mb-2 ${
             pathname === "/erros" ? "bg-white text-red-600 shadow-sm" : "text-gray-400 hover:bg-white/50"
@@ -207,9 +208,9 @@ export const Sidebar = ({
       )}
 
       <div className="flex items-center gap-3 px-1 mb-3">
-        <Link href="/privacidade" target="_blank" className="text-[9px] font-bold text-gray-400 hover:text-gray-600 uppercase tracking-widest transition-colors">Privacidade</Link>
+        <Link href="/privacidade" target="_blank" prefetch={false} className="text-[9px] font-bold text-gray-400 hover:text-gray-600 uppercase tracking-widest transition-colors">Privacidade</Link>
         <span className="text-gray-300 text-[9px]">·</span>
-        <Link href="/termos" target="_blank" className="text-[9px] font-bold text-gray-400 hover:text-gray-600 uppercase tracking-widest transition-colors">Termos</Link>
+        <Link href="/termos" target="_blank" prefetch={false} className="text-[9px] font-bold text-gray-400 hover:text-gray-600 uppercase tracking-widest transition-colors">Termos</Link>
       </div>
 
       <div className="pt-3 border-t border-gray-300 flex items-center gap-3">

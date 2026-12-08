@@ -6,7 +6,6 @@ import { Sidebar } from "./Sidebar";
 import { ZapWidget } from "./ZapWidget";
 import { NaoLidasProvider, BolhaNaoLidas } from "./NaoLidas";
 import { Menu } from "lucide-react";
-import { supabase } from "@/lib/supabase";
 
 // ─── User Role Context ────────────────────────────────────────────────────────
 
@@ -50,6 +49,7 @@ export interface GarageConfig {
 }
 
 interface SidebarWrapperProps {
+  transmissao?: { habilitada: boolean; senha: string };
   children: React.ReactNode;
   isVendedor?: boolean;
   effectiveUserId?: string;
@@ -63,26 +63,14 @@ export function SidebarWrapper({
   effectiveUserId = "",
   garageConfig,
   paginasPermitidas,
+  transmissao,
 }: SidebarWrapperProps) {
   const [open, setOpen] = useState(false);
 
   // Flag do pacote Prospecção (transmissão) + senha de acesso — feature do dono,
-  // admin-only. Buscadas client-side porque o layout não repassa esses campos hoje.
-  const [transmissaoHabilitada, setTransmissaoHabilitada] = useState(false);
-  const [transmissaoSenha, setTransmissaoSenha] = useState("");
-  useEffect(() => {
-    if (isVendedor || !effectiveUserId) return;
-    supabase
-      .from("config_garage")
-      .select("transmissao_habilitada, transmissao_senha")
-      .eq("user_id", effectiveUserId)
-      .order("created_at", { ascending: false })
-      .limit(1)
-      .then(({ data }) => {
-        if (data?.[0]?.transmissao_habilitada) setTransmissaoHabilitada(true);
-        if (data?.[0]?.transmissao_senha) setTransmissaoSenha(data[0].transmissao_senha);
-      });
-  }, [isVendedor, effectiveUserId]);
+  // admin-only. Vêm do layout, que já lê o config_garage.
+  const transmissaoHabilitada = transmissao?.habilitada ?? false;
+  const transmissaoSenha = transmissao?.senha ?? "";
 
   // Divide nome para colorir metade no header mobile
   const nomeEmpresa = garageConfig?.nomeEmpresa ?? "";

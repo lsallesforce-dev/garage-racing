@@ -76,7 +76,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
   // Uma única query traz tudo que o sidebar + verificação de plano precisam
   const { data: config } = await supabase
     .from("config_garage")
-    .select("nome_empresa, nome_fantasia, nome_usuario, cargo_usuario, vitrine_slug, plano, plano_ativo, trial_ends_at, plano_vence_em")
+    .select("nome_empresa, nome_fantasia, nome_usuario, cargo_usuario, vitrine_slug, plano, plano_ativo, trial_ends_at, plano_vence_em, transmissao_habilitada, transmissao_senha")
     .eq("user_id", user.id)
     .maybeSingle();
 
@@ -98,6 +98,7 @@ export default async function MainLayout({ children }: { children: React.ReactNo
     <SidebarWrapper
       isVendedor={false}
       effectiveUserId={user.id}
+      transmissao={{ habilitada: !!config.transmissao_habilitada, senha: config.transmissao_senha ?? "" }}
       garageConfig={{
         nomeEmpresa:  config.nome_fantasia || config.nome_empresa || "",
         nomeUsuario:  config.nome_usuario || "",
