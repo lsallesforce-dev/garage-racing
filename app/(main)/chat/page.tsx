@@ -28,6 +28,7 @@ import { useNotasInternas, NotaBolha, type NotaInterna } from "@/components/chat
 import { TransferirConversa } from "@/components/chat/TransferirConversa";
 import { lerRascunho, gravarRascunho } from "@/components/chat/rascunho";
 import { PainelLead } from "@/components/chat/PainelLead";
+import { SeletorEtapa, useEtapaLead } from "@/components/chat/SeletorEtapa";
 
 type UltimaMensagem = {
   content: string;
@@ -642,6 +643,11 @@ function CentralChatInner() {
 
   // Etapa C — respostas rápidas, notas internas (tabela própria) e rascunho.
   const rr = useRespostasRapidas(effectiveUserId ?? null, !isVendedor);
+  const etapaLead = useEtapaLead(
+    selectedLead?.id ?? null,
+    effectiveUserId ?? null,
+    leads.find((l) => l.id === selectedLead?.id)?.updated_at,
+  );
   const notasInt = useNotasInternas(selectedLead?.id ?? null);
   useEffect(() => {
     if (!selectedLead || notasInt.disponivel === false) return;
@@ -1102,6 +1108,7 @@ function CentralChatInner() {
                       {statusCfg.label}
                     </span>
                   )}
+                  <SeletorEtapa etapa={etapaLead} />
                   {origemInfo && (
                     <span
                       title={selectedLead.origem_mensagem || `Origem: ${origemInfo.label}`}
@@ -1666,6 +1673,7 @@ function CentralChatInner() {
             selo={<SeloCanal canal={canalDoLead(selectedLead)} />}
             statusCfg={statusCfg ?? null}
             notas={notasInt.notas}
+            etapaNome={etapaLead.nome}
             aoFechar={() => setPainelAberto(false)}
           />
         )}

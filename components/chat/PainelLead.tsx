@@ -28,11 +28,11 @@ type Props = {
   selo: React.ReactNode;
   statusCfg: { label: string; color: string } | null;
   notas: NotaInterna[];
+  etapaNome: string | null;
   aoFechar: () => void;
 };
 
 type LeadDados = {
-  etapa_funil: string | null;
   resumo_negociacao: string | null;
   instrucao_pendente: string | null;
   veiculo_id: string | null;
@@ -57,9 +57,6 @@ type Carro = {
 type Visita = { id: string; titulo: string; data_hora: string; tipo: string | null };
 type Simulacao = { id: string; status: string | null; valor_veiculo: number | null; entrada: number | null; veiculo_desc: string | null; created_at: string };
 
-const ETAPA_LABEL: Record<string, string> = {
-  NOVO: "Novo", INTERESSADO: "Interessado", AGENDADO: "Agendado", VENDIDO: "Vendido", PERDIDO: "Perdido",
-};
 const STATUS_VENDA_LABEL: Record<string, string> = { DISPONIVEL: "Disponível", VENDIDO: "Vendido", RESERVADO: "Reservado" };
 
 const BRL = (n: number | null | undefined) =>
@@ -80,7 +77,7 @@ function Secao({ titulo, icone, children }: { titulo: string; icone: React.React
   );
 }
 
-export function PainelLead({ lead, contato, selo, statusCfg, notas, aoFechar }: Props) {
+export function PainelLead({ lead, contato, selo, statusCfg, notas, etapaNome, aoFechar }: Props) {
   const [dados, setDados] = useState<LeadDados | null>(null);
   const [vendedorNome, setVendedorNome] = useState<string | null>(null);
   const [carro, setCarro] = useState<Carro | null>(null);
@@ -94,7 +91,7 @@ export function PainelLead({ lead, contato, selo, statusCfg, notas, aoFechar }: 
     (async () => {
       const { data } = await supabase
         .from("leads")
-        .select("etapa_funil, resumo_negociacao, instrucao_pendente, veiculo_id, vendedor_id")
+        .select("resumo_negociacao, instrucao_pendente, veiculo_id, vendedor_id")
         .eq("id", lead.id)
         .maybeSingle();
       if (!ativo) return;
@@ -132,7 +129,6 @@ export function PainelLead({ lead, contato, selo, statusCfg, notas, aoFechar }: 
   }, [lead.id, lead.vendedor_id, lead.veiculo_id]);
 
   const origem = origemCfg(lead.origem);
-  const etapa = dados?.etapa_funil ? (ETAPA_LABEL[dados.etapa_funil] ?? dados.etapa_funil) : null;
   const notasRecentes = notas.slice(-5).reverse();
   const fotoCarro = carro ? fotosDoCarro(carro)[0] ?? null : null;
   const linhasCarro = carro ? [
@@ -171,8 +167,8 @@ export function PainelLead({ lead, contato, selo, statusCfg, notas, aoFechar }: 
             {statusCfg && (
               <span className={`text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border ${statusCfg.color}`}>{statusCfg.label}</span>
             )}
-            {etapa && (
-              <span className="text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border border-gray-200 text-gray-600">Funil: {etapa}</span>
+            {etapaNome && (
+              <span className="text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded-full border border-gray-200 text-gray-600">Funil: {etapaNome}</span>
             )}
           </div>
           {vendedorNome && <p className="text-xs text-gray-600">Vendedor: <span className="font-semibold">{vendedorNome}</span></p>}
