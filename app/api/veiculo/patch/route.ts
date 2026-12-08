@@ -30,7 +30,7 @@ export async function PATCH(req: NextRequest) {
     return NextResponse.json({ error: "veiculoId e fields obrigatórios" }, { status: 400 });
   }
 
-  const { error: authError } = await requireVehicleOwner(veiculoId);
+  const { user, error: authError } = await requireVehicleOwner(veiculoId);
   if (authError) return authError;
 
   // Filtra apenas campos permitidos
@@ -112,6 +112,15 @@ export async function PATCH(req: NextRequest) {
         .order("created_at", { ascending: false }).limit(1);
       if (cfg?.[0]?.marketing_oferta_selo) safeFields.preco_de = antigo;
     }
+  }
+
+  // Histórico de preço (migration 084): o trigger grava a mudança e copia quem
+  // salvou desta coluna (depois zera). Só preenche se a coluna existe — sem a
+  // migration o update quebraria por coluna desconhecida. Nada de select("*")
+  // aqui: veiculos tem o embedding.
+  if (("preco_sugerido" in safeFields || "preco_de" in safeFields) && user?.email) {
+    const { error: semColuna } = await supabaseAdmin.from("veiculos").select("preco_alteracao_autor").eq("id", veiculoId).limit(1);
+    if (!semColuna) safeFields.preco_alteracao_autor = user.email;
   }
 
   const { error } = await supabaseAdmin

@@ -727,6 +727,18 @@ export default function DetalheVeiculo() {
   const [precoOferta, setPrecoOferta] = useState(0);
   const [vitrineSite, setVitrineSite] = useState("");
 
+  // Histórico de preço (migration 084) — quem mudou o preço e quando.
+  const [precoHist, setPrecoHist] = useState<{ campo: string; valor_antigo: number | null; valor_novo: number | null; autor: string | null; alterado_em: string }[]>([]);
+  const [verPrecoHist, setVerPrecoHist] = useState(false);
+  const carregarPrecoHist = React.useCallback(() => {
+    if (!id) return;
+    fetch(`/api/veiculo/preco-historico?id=${id}`)
+      .then((r) => (r.ok ? r.json() : { itens: [] }))
+      .then((d) => setPrecoHist(d.itens ?? []))
+      .catch(() => {});
+  }, [id]);
+  useEffect(() => { carregarPrecoHist(); }, [carregarPrecoHist]);
+
   // ── Carrega veículo ──────────────────────────────────────────────────────
   useEffect(() => {
     if (!id) return;
@@ -927,6 +939,7 @@ export default function DetalheVeiculo() {
         ...("preco_de" in veiculo ? { preco_de: precoOferta > 0 ? precoVenda / 100 : null } : {}),
       });
       setShowSalvoPopup(true);
+      carregarPrecoHist();
     } catch {}
     setIsSaving(false);
   };
@@ -1960,6 +1973,35 @@ export default function DetalheVeiculo() {
                           ? `Sai como: de R$ ${(precoVenda / 100).toLocaleString("pt-BR")} por R$ ${(precoOferta / 100).toLocaleString("pt-BR")}`
                           : "Preencha só se o carro estiver em promoção."}
                     </p>
+                  </div>
+                )}
+                {precoHist.length > 0 && (
+                  <div className="mt-5">
+                    <button
+                      type="button"
+                      onClick={() => setVerPrecoHist((v) => !v)}
+                      className="text-[10px] font-black text-gray-400 uppercase tracking-widest hover:text-gray-600"
+                    >
+                      {verPrecoHist ? "▾" : "▸"} Histórico de preço ({precoHist.length})
+                    </button>
+                    {verPrecoHist && (
+                      <ul className="mt-3 space-y-2">
+                        {precoHist.map((h, i) => {
+                          const brl = (v: number | null) => (v == null ? "—" : `R$ ${Number(v).toLocaleString("pt-BR")}`);
+                          const quando = new Date(h.alterado_em).toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
+                          const rotulo = h.campo === "preco_de" ? "Preço \"De\" da oferta" : "Preço anunciado";
+                          return (
+                            <li key={i} className="text-[11px] text-gray-500 bg-gray-50 rounded-xl px-3 py-2">
+                              <span className="font-bold text-gray-700">{quando}</span> · {rotulo}:{" "}
+                              {h.valor_antigo == null && h.autor === "início do histórico"
+                                ? <>{brl(h.valor_novo)} <span className="text-gray-400">(início do histórico)</span></>
+                                : <>{brl(h.valor_antigo)} → <span className="font-bold text-gray-800">{brl(h.valor_novo)}</span>{" "}
+                                    <span className="text-gray-400">· {h.autor || "sistema"}</span></>}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
                   </div>
                 )}
                 {/* FIPE editável — a placa (apibrasil) preenche, mas às vezes vem
