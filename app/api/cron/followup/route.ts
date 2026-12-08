@@ -430,7 +430,7 @@ export async function GET(req: NextRequest) {
       // ── 3. Mensagens da conversa ────────────────────────────────────────────
       const { data: ultimasMsgsDesc } = await supabaseAdmin
         .from("mensagens")
-        .select("content, remetente, created_at, media_tipo")
+        .select("content, remetente, created_at, media_tipo, enviado_por_humano")
         .eq("lead_id", lead.id)
         .order("created_at", { ascending: false })
         .limit(5);
@@ -443,7 +443,8 @@ export async function GET(req: NextRequest) {
 
       // Filtra mensagens de mídia do histórico (URLs não devem ir como contexto)
       const mensagensOrdenadas = [...ultimasMsgsDesc]
-        .filter(m => !m.media_tipo)
+        // Áudio da loja continua entrando com a marca de texto, como antes do player.
+        .filter(m => !m.media_tipo || (m.media_tipo === "audio" && m.enviado_por_humano))
         .reverse();
 
       // Tempo de silêncio desde a última mensagem

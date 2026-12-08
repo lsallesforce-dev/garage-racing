@@ -14,6 +14,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { requireLeadOwner } from "@/lib/api-auth";
+import { PREFIXO_AUDIO_LOJA } from "@/lib/audio-loja";
 
 const BUCKET = "fotos-clientes";
 
@@ -30,9 +31,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ path
   if (error) return error;
 
   const fullPath = path.join("/");
-  // Anexo do painel (áudio, PDF, foto): pode passar do limite de resposta da
+  // Anexo do painel (áudio, PDF, foto) e áudio da loja pelo celular: pode passar do limite de resposta da
   // função, então redireciona pra um link assinado e curto do mesmo bucket.
-  if (path[2].startsWith("painel-")) {
+  if (path[2].startsWith("painel-") || path[2].startsWith(PREFIXO_AUDIO_LOJA)) {
     const { data: assinado } = await supabaseAdmin.storage.from(BUCKET).createSignedUrl(fullPath, 600);
     if (!assinado?.signedUrl) return NextResponse.json({ error: "Arquivo não encontrado" }, { status: 404 });
     return NextResponse.redirect(assinado.signedUrl, { status: 302, headers: { "Cache-Control": "private, max-age=300" } });

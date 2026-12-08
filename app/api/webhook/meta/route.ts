@@ -9,6 +9,7 @@
 // Multi-tenant: resolve tenant via phone_number_id do payload
 // (cada número WhatsApp pertence a um tenant em config_garage.meta_phone_id)
 
+import { guardarAudioDaLoja, baixarAudioMeta } from "@/lib/audio-loja";
 import { aplicarStatusMeta } from "@/lib/chat-status";
 import { after } from "next/server";
 import { NextRequest, NextResponse } from "next/server";
@@ -185,7 +186,7 @@ async function processSmbEcho(value: any) {
   // Resolve tenant pelo phone_number_id (config_garage pode ter múltiplas linhas)
   const { data: garageRows } = await supabaseAdmin
     .from("config_garage")
-    .select("user_id, whatsapp_agente")
+    .select("user_id, whatsapp_agente, meta_access_token")
     .eq("meta_phone_id", phoneNumberId)
     .order("created_at", { ascending: false })
     .limit(1);
@@ -195,6 +196,9 @@ async function processSmbEcho(value: any) {
     console.warn(`⚠️ [SMB echo] Nenhum tenant para phone_number_id=${phoneNumberId}`);
     return;
   }
+
+  const token: string = garageRows?.[0]?.meta_access_token || process.env.META_ACCESS_TOKEN || "";
+  const audios: Promise<void>[] = [];
 
   for (const echo of value?.message_echoes ?? []) {
     const customer: string = echo?.to ?? "";   // o cliente para quem o lojista mandou
@@ -266,7 +270,7 @@ async function processSmbEcho(value: any) {
     if (!leadId) continue;
 
     // Salva a msg do lojista como "agente" (entra no histórico do contexto da IA)
-    await supabaseAdmin.from("mensagens").insert({
+    const { data: msg } = await supabaseAdmin.from("mensagens").insert({
       lead_id: leadId,
       content,
       remetente: "agente",
@@ -274,7 +278,7 @@ async function processSmbEcho(value: any) {
       // Sem essa marca o painel mostrava a fala do gerente como se fosse da IA
       // (na Avisa sempre foi marcada — webhook/avisa/route.ts).
       enviado_por_humano: true,
-    });
+    }).select("id").single();
 
     // Takeover: humano respondeu pelo celular → IA em standby para esse lead
     await supabaseAdmin
@@ -291,7 +295,17 @@ async function processSmbEcho(value: any) {
       .eq("id", leadId);
 
     console.log(`👤 [SMB echo] lojista respondeu ${customer} pelo app → lead ${leadId} em standby humano`);
+
+    // Depois do takeover, em paralelo: o download não segura os próximos ecos.
+    const audioId: string = echo?.type === "audio" ? (echo?.audio?.id ?? "") : "";
+    if (audioId && msg?.id && token) {
+      audios.push(guardarAudioDaLoja({
+        tenantUserId, leadId, mensagemId: msg.id,
+        baixar: () => baixarAudioMeta(audioId, token),
+      }));
+    }
   }
+  await Promise.all(audios);
 }
 
 // ─── Coexistência: resolve o tenant pelo phone_number_id ─────────────────────

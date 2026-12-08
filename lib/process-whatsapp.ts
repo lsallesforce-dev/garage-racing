@@ -1110,11 +1110,13 @@ type MsgHist = { remetente: string; content: string; media_tipo?: string | null 
  */
 function colapsarRajadaMidia(msgs: MsgHist[]): MsgHist[] {
   const out: MsgHist[] = [];
+  // Áudio fica de fora: o `content` dele é a fala, não o nome de um arquivo.
+  const ehArquivo = (m: MsgHist) => !!m.media_tipo && m.media_tipo !== "audio";
   let i = 0;
   while (i < msgs.length) {
-    if (!msgs[i].media_tipo) { out.push(msgs[i]); i++; continue; }
+    if (!ehArquivo(msgs[i])) { out.push(msgs[i]); i++; continue; }
     let j = i, fotos = 0, videos = 0, outros = 0;
-    while (j < msgs.length && msgs[j].media_tipo && msgs[j].remetente === msgs[i].remetente) {
+    while (j < msgs.length && ehArquivo(msgs[j]) && msgs[j].remetente === msgs[i].remetente) {
       const t = msgs[j].media_tipo;
       if (t === "foto") fotos++;
       else if (t === "video") videos++;

@@ -19,6 +19,8 @@ import { logWebhookError } from "@/lib/error-log";
 import { resolveAvisaLid, sendAvisaMessage } from "@/lib/avisa";
 import { RE_CODIGO_ANUNCIO } from "@/lib/repasse";
 import { CONFIG_GARAGE_SELECT } from "@/lib/config-garage";
+import { guardarAudioDaLoja } from "@/lib/audio-loja";
+import { baixarAudioWhatsApp } from "@/lib/whatsapp-audio";
 
 // Vercel Pro: 300s | Hobby: 60s
 // O after() usa o mesmo budget de tempo — resposta vai em ~50ms, sobra tudo para a IA
@@ -652,6 +654,14 @@ export async function POST(req: NextRequest) {
         // Áudio: eco marcado só por telefone (voz não tem texto pra hashear). Texto: hash do conteúdo.
         const ehEco = ehAudio ? await isAgentAudioEcho(cliente) : await isAgentEcho(cliente, txtFromMe);
         if (!ehEco) {
+          // Áudio: liga o arquivo na mensagem depois do 200, pro Chat tocar.
+          const guardarAudio = (leadId: string, mensagemId?: string) => {
+            if (!audioUrl || !mensagemId) return;
+            after(() => guardarAudioDaLoja({
+              tenantUserId, leadId, mensagemId,
+              baixar: () => baixarAudioWhatsApp(audioUrl, audioMediaKey),
+            }));
+          };
           // É o gerente respondendo pelo celular (texto ou áudio) — busca o lead p/ salvar + travar
           const { data: lead } = await supabaseAdmin
             .from("leads")
@@ -661,12 +671,13 @@ export async function POST(req: NextRequest) {
             .maybeSingle();
           if (lead) {
             // Salva a mensagem para aparecer no chat da plataforma
-            await supabaseAdmin.from("mensagens").insert({
+            const { data: msg } = await supabaseAdmin.from("mensagens").insert({
               lead_id: lead.id,
               content: ehAudio ? "🎤 Áudio enviado pelo gerente" : txtFromMe,
               remetente: "agente",
               enviado_por_humano: true,
-            });
+            }).select("id").single();
+            guardarAudio(lead.id, msg?.id);
             // Pausa a IA se ainda não estava em atendimento humano
             if (!lead.em_atendimento_humano) {
               await supabaseAdmin
@@ -695,12 +706,13 @@ export async function POST(req: NextRequest) {
               .select("id")
               .single();
             if (novoLead?.id) {
-              await supabaseAdmin.from("mensagens").insert({
+              const { data: msg } = await supabaseAdmin.from("mensagens").insert({
                 lead_id: novoLead.id,
                 content: ehAudio ? "🎤 Áudio enviado pelo gerente" : txtFromMe,
                 remetente: "agente",
                 enviado_por_humano: true,
-              });
+              }).select("id").single();
+              guardarAudio(novoLead.id, msg?.id);
               console.log(`🙋 [Takeover WhatsApp] Gerente INICIOU conversa com ${cliente} → lead criado já travado (IA não entra)`);
             }
           }
