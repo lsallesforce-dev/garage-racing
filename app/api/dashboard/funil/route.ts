@@ -53,7 +53,7 @@ async function contarMsgsIA(userId: string, inicios: Date[]): Promise<number[]> 
       .eq("mensagens.remetente", "agente")
       .eq("mensagens.enviado_por_humano", false)
       .gte("mensagens.created_at", desde)
-      .order("id")
+      .order("created_at")
       .range(from, from + PAGINA - 1);
     if (error) { console.error("❌ [funil] erro ao contar msgs da IA:", error); break; }
     for (const l of (data ?? []) as { id: string; mensagens: { created_at: string }[] }[]) {
