@@ -63,7 +63,7 @@ type Analise = {
   serie: { bucket: string; total: number; porCanal: Record<string, number> }[];
   heatmap: { total: HeatCell[]; porCanal: Record<string, HeatCell[]> };
   roi: {
-    disponivel: boolean; motivo?: string;
+    disponivel: boolean; motivo?: string; aproximado?: boolean;
     gasto: number; campanhas: number; impressoes: number;
     leads: number; vendas: number; cpl: number | null; custoPorVenda: number | null;
   };
@@ -635,7 +635,7 @@ function OrigemLeadsInner() {
               <div className="bg-white rounded-[2rem] border border-gray-100 shadow-sm p-6">
                 <h3 className="text-[11px] font-black uppercase tracking-widest text-gray-400 mb-1">Custo do lead — Meta Ads</h3>
                 <p className="text-[9px] text-gray-300 font-bold uppercase tracking-widest mb-5">
-                  Gasto acumulado das campanhas criadas no período
+                  Gasto da conta no período
                 </p>
                 {data.roi.disponivel ? (
                   <>
@@ -653,8 +653,9 @@ function OrigemLeadsInner() {
                       ))}
                     </div>
                     <p className="text-[9px] font-bold text-gray-300 mt-4">
-                      O gasto vem da Meta por campanha (valor acumulado desde que ela subiu), então é uma
-                      aproximação do período — não um extrato diário.
+                      {data.roi.aproximado
+                        ? "Não deu pra ler o gasto da conta na Meta agora: valor aproximado pelo acumulado das campanhas criadas no período."
+                        : "Gasto real da conta de anúncios no período (todas as campanhas), direto da Meta. Sem o imposto da recarga."}
                     </p>
                   </>
                 ) : (

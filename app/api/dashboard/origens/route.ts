@@ -16,6 +16,7 @@ import { requireAuth, getEffectiveUserId } from "@/lib/api-auth";
 import { supabaseAdmin } from "@/lib/supabase-admin";
 import { normalizarOrigem, origemLabel } from "@/lib/origens";
 import { visitasNoPeriodo } from "@/lib/vitrine-visitas";
+import { buscarGastoConta } from "@/lib/meta-ads";
 import {
   resolverPeriodo, chaveBucket, bucketsDoPeriodo, delta, partesBRT,
   type PeriodoKey,
@@ -318,11 +319,12 @@ export async function GET(req: NextRequest) {
   };
 
   // ── 7. ROI de mídia (Meta Ads) ──────────────────────────────────────────────
-  // `gasto_total` em meta_campanhas é LIFETIME por campanha, sincronizado pelo
-  // cron meta-sync. Somamos as campanhas criadas dentro do recorte — é uma
-  // aproximação, e a UI diz isso com todas as letras. Sem token ou sem gasto
-  // sincronizado devolvemos disponivel:false: melhor não mostrar nada do que
-  // mostrar "R$ 0,00" como se fosse verdade.
+  // Gasto = insights da CONTA de anúncios no recorte (o que a Meta cobrou no
+  // período, de todas as campanhas). Antes somava o gasto lifetime só das
+  // campanhas CRIADAS no recorte: em dez/2026 a APROVE mostrava R$ 128 contra
+  // ~R$ 1.200 reais, porque Strada/Master (criadas em nov) ficavam de fora e os
+  // leads delas entravam no denominador → "R$ 1 por lead". Se a Meta falhar,
+  // cai na aproximação antiga e a UI avisa.
   const { data: cfgRows } = await supabaseAdmin
     .from("config_garage")
     .select("meta_ads_token")
@@ -332,20 +334,27 @@ export async function GET(req: NextRequest) {
   const temTokenAds = !!cfgRows?.[0]?.meta_ads_token;
 
   let roi: {
-    disponivel: boolean; motivo?: string;
+    disponivel: boolean; motivo?: string; aproximado?: boolean;
     gasto: number; campanhas: number; impressoes: number;
     leads: number; vendas: number; cpl: number | null; custoPorVenda: number | null;
   } = { disponivel: false, motivo: "sem_token", gasto: 0, campanhas: 0, impressoes: 0, leads: 0, vendas: 0, cpl: null, custoPorVenda: null };
 
   if (temTokenAds) {
-    const { data: camps } = await supabaseAdmin
-      .from("meta_campanhas")
-      .select("gasto_total, impressoes")
-      .eq("user_id", userId)
-      .gte("created_at", ini)
-      .lt("created_at", fim);
-
-    const gasto = (camps ?? []).reduce((s, c: any) => s + (Number(c.gasto_total) || 0), 0);
+    const [{ data: camps }, { data: paginas }] = await Promise.all([
+      supabaseAdmin
+        .from("meta_campanhas")
+        .select("gasto_total, impressoes")
+        .eq("user_id", userId)
+        .gte("created_at", ini)
+        .lt("created_at", fim),
+      supabaseAdmin.from("meta_paginas").select("ad_account_id").eq("user_id", userId),
+    ]);
+    const contas = [...new Set((paginas ?? []).map((p: any) => p.ad_account_id).filter(Boolean))] as string[];
+    const desde = diaBRT(periodo.inicio), ate = diaBRT(new Date(periodo.fim.getTime() - 1));
+    const gastos = await Promise.all(contas.map(c => buscarGastoConta(c, cfgRows![0].meta_ads_token, desde, ate)));
+    const gastoConta = contas.length && gastos.every(g => g != null) ? gastos.reduce((a, g) => a + (g ?? 0), 0) : null;
+    const aproximado = gastoConta == null;
+    const gasto = Math.round((gastoConta ?? (camps ?? []).reduce((s, c: any) => s + (Number(c.gasto_total) || 0), 0)) * 100) / 100;
     const impressoes = (camps ?? []).reduce((s, c: any) => s + (Number(c.impressoes) || 0), 0);
     const canalMeta = canais.find(c => c.key === "meta_ads");
     const leadsMeta = canalMeta?.leads ?? 0;
@@ -354,9 +363,9 @@ export async function GET(req: NextRequest) {
     roi = gasto > 0
       ? {
           disponivel: true,
-          gasto, campanhas: camps?.length ?? 0, impressoes,
+          gasto, aproximado, campanhas: camps?.length ?? 0, impressoes,
           leads: leadsMeta, vendas: vendasMeta,
-          cpl:           leadsMeta  > 0 ? Math.round(gasto / leadsMeta)  : null,
+          cpl:           leadsMeta  > 0 ? Math.round((gasto / leadsMeta) * 100) / 100 : null,
           custoPorVenda: vendasMeta > 0 ? Math.round(gasto / vendasMeta) : null,
         }
       : { ...roi, motivo: "sem_gasto_sincronizado", campanhas: camps?.length ?? 0, leads: leadsMeta, vendas: vendasMeta };
