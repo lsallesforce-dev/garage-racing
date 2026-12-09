@@ -71,6 +71,10 @@
     {
       "path": "/api/cron/transmissao-envios",
       "schedule": "*/2 11-21 * * 1-6"
+    },
+    {
+      "path": "/api/cron/ml-sync",
+      "schedule": "15 */6 * * *"
     }
   ]
 }

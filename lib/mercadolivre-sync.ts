@@ -47,7 +47,63 @@ const STATUS_ML: Record<string, string> = {
   inactive:     "pausado",
 };
 
-export async function syncAnunciosML(userId: string): Promise<{ sincronizados: number; semVeiculo: string[] } | null> {
+const ATTRS_ITEM = "id,title,price,status,health,date_created,pictures,attributes,permalink,video_id,category_id,seller_custom_field";
+const espera = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+/**
+ * Lê itens do ML tolerando o 403 "ResourceDeprecated" intermitente do multiget
+ * (GET /items?ids=…): desde dezembro/2026 ele falha ~50–70% das vezes, qualquer que seja o
+ * tamanho do lote, e a sync lia 0 de 40 anúncios da APROVE. O item único não é afetado.
+ * Estratégia: multiget com até 3 tentativas; se ainda falhar, lê o lote 1 a 1.
+ *
+ * `naoLidos` = o ML não respondeu (NÃO significa que o item sumiu — quem chama não pode
+ * fechar nem remover nada com base nisso). `naoExistem` = 404 de verdade.
+ */
+export async function lerItensML(token: string, ids: string[]): Promise<{ lidos: any[]; naoExistem: string[]; naoLidos: string[] }> {
+  const lidos: any[] = [];
+  const naoExistem: string[] = [];
+  const naoLidos: string[] = [];
+  const H = mlHeaders(token);
+
+  const um = async (id: string) => {
+    for (let t = 0; t < 3; t++) {
+      const r = await fetch(`${ML_API}/items/${id}?attributes=${ATTRS_ITEM}`, { headers: H }).catch(() => null);
+      if (r?.ok) { const j = await r.json().catch(() => null); if (j?.id) { lidos.push(j); return; } }
+      else if (r?.status === 404) { naoExistem.push(id); return; }
+      await espera(400 * (t + 1));
+    }
+    naoLidos.push(id);
+  };
+
+  for (let i = 0; i < ids.length; i += 20) {
+    const lote = ids.slice(i, i + 20);
+    let arr: any[] | null = null;
+    for (let t = 0; t < 3 && !arr; t++) {
+      const r = await fetch(`${ML_API}/items?ids=${lote.join(",")}&attributes=${ATTRS_ITEM}`, { headers: H }).catch(() => null);
+      const j = r?.ok ? await r.json().catch(() => null) : null;
+      if (Array.isArray(j) && j.length === lote.length) arr = j;
+      else await espera(500 * (t + 1));
+    }
+    if (arr) {
+      // O multiget responde na ordem pedida; o corpo do 404 não traz o id
+      const falhos: string[] = [];
+      arr.forEach((x, k) => {
+        if (x?.code === 200) lidos.push(x.body);
+        else if (x?.code === 404) naoExistem.push(lote[k]);
+        else falhos.push(lote[k]);
+      });
+      for (let k = 0; k < falhos.length; k += 5) await Promise.all(falhos.slice(k, k + 5).map(um));
+      continue;
+    }
+    console.warn(`⚠️ ML sync: multiget instável (${lote.length} itens) — lendo 1 a 1`);
+    for (let k = 0; k < lote.length; k += 5) await Promise.all(lote.slice(k, k + 5).map(um));
+  }
+  return { lidos, naoExistem, naoLidos };
+}
+
+export async function syncAnunciosML(
+  userId: string,
+): Promise<{ sincronizados: number; semVeiculo: string[]; lidos: number; total: number; naoLidos: number } | null> {
   const token = await getMLToken(userId);
   if (!token) return null;
 
@@ -70,20 +126,11 @@ export async function syncAnunciosML(userId: string): Promise<{ sincronizados: n
     if (ids.length >= (j.paging?.total ?? 0) || !(j.results ?? []).length) break;
   }
 
-  // 2. Detalhe em lotes de 20 (limite do multiget)
-  const itens: any[] = [];
-  for (let i = 0; i < ids.length; i += 20) {
-    const lote = ids.slice(i, i + 20).join(",");
-    const url = `${ML_API}/items?ids=${lote}&attributes=id,title,price,status,health,date_created,pictures,attributes,permalink,video_id,category_id,seller_custom_field`;
-    // Lote que falha some da atualização sem aviso (24/11: 20 de 38 ficaram parados) — tenta de novo
-    let r = await fetch(url, { headers: mlHeaders(token) }).catch(() => null);
-    if (!r?.ok) {
-      await new Promise(res => setTimeout(res, 1500));
-      r = await fetch(url, { headers: mlHeaders(token) }).catch(() => null);
-    }
-    if (!r?.ok) { console.error(`❌ ML sync: multiget falhou (${r?.status ?? "rede"}) — ${lote.split(",").length} itens sem atualizar`); continue; }
-    for (const x of await r.json()) if (x.code === 200) itens.push(x.body);
-  }
+  // 2. Detalhe de cada item (multiget com retentativa; cai pra leitura 1 a 1 — ver lerItensML)
+  const leitura = await lerItensML(token, ids);
+  const itens: any[] = leitura.lidos;
+  let naoLidos = leitura.naoLidos.length;
+  if (naoLidos) console.error(`❌ ML sync ${userId}: ${naoLidos} de ${ids.length} itens sem leitura — ficam como estão`);
 
   // 2b. Anúncio que o AutoZap tem e a busca não trouxe: pergunta direto ao ML. A busca
   // da conta demora a indexar item novo — a BMW publicada às 19:14:32 foi marcada
@@ -98,20 +145,11 @@ export async function syncAnunciosML(userId: string): Promise<{ sincronizados: n
     // "removido" também é reconferido: pode ter sido marcado pela busca atrasada (T-Cross, 04/11)
     .filter(a => a.portal_ad_id && !naBusca.has(a.portal_ad_id) && a.status !== "deletado")
     .map(a => a.portal_ad_id as string);
-  const naoExistem: string[] = [];
-  for (let i = 0; i < fora.length; i += 20) {
-    const lote = fora.slice(i, i + 20);
-    const r = await fetch(
-      `${ML_API}/items?ids=${lote.join(",")}&attributes=id,title,price,status,health,date_created,pictures,attributes,permalink,video_id,category_id,seller_custom_field`,
-      { headers: mlHeaders(token) },
-    );
-    if (!r.ok) continue; // na dúvida, não mexe
-    // O multiget responde na ordem pedida; o corpo do 404 não traz o id
-    (await r.json()).forEach((x: any, k: number) => {
-      if (x.code === 200) itens.push(x.body);          // existe: entra no upsert com o status real
-      else if (x.code === 404) naoExistem.push(lote[k]);
-    });
-  }
+  // Item que o ML não respondeu fica como está: na dúvida, não mexe
+  const leituraFora = fora.length ? await lerItensML(token, fora) : { lidos: [], naoExistem: [], naoLidos: [] };
+  itens.push(...leituraFora.lidos);                   // existe: entra no upsert com o status real
+  const naoExistem: string[] = leituraFora.naoExistem;
+  naoLidos += leituraFora.naoLidos.length;
 
   // 3. Visitas — o endpoint só aceita 1 id por chamada
   const visitas: Record<string, number> = {};
@@ -217,5 +255,6 @@ export async function syncAnunciosML(userId: string): Promise<{ sincronizados: n
   }
 
   if (semVeiculo.length) console.warn(`⚠️ ML sync ${userId}: ${semVeiculo.length} anúncio(s) sem veículo no estoque (placa não bate):`, semVeiculo.join(" | "));
-  return { sincronizados, semVeiculo };
+  console.log(`🔄 ML sync ${userId}: ${itens.length} itens lidos (${ids.length} na conta), ${sincronizados} gravados, ${naoLidos} sem leitura`);
+  return { sincronizados, semVeiculo, lidos: itens.length, total: ids.length + fora.length, naoLidos };
 }
