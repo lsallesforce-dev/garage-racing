@@ -10,7 +10,7 @@
 import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import {
   ArrowLeft, RefreshCw, Flame, CalendarCheck, ShoppingCart, Users,
   DollarSign, Clock, Car, Radar, X, ExternalLink, TrendingUp, TrendingDown, Globe,
@@ -146,7 +146,6 @@ function CardKpi({
 // ─── Página ───────────────────────────────────────────────────────────────────
 
 function OrigemLeadsInner() {
-  const router = useRouter();
   const searchParams = useSearchParams();
 
   const periodoUrl = (searchParams.get("periodo") as PeriodoKey) ?? "mes";
@@ -205,7 +204,10 @@ function OrigemLeadsInner() {
       p.set("de", de ?? deUrl ?? formatarDataBRT(new Date()));
       p.set("ate", ate ?? ateUrl ?? formatarDataBRT(new Date()));
     }
-    router.replace(`/origem-leads?${p.toString()}`);
+    // Troca só a URL no navegador: os dados vêm do fetch acima, não do servidor.
+    // router.replace refazia o layout no servidor e re-suspendia a página pelo
+    // loading.tsx do (main) — tela piscando e, na Carmatti, aba travada.
+    window.history.replaceState(null, "", `/origem-leads?${p.toString()}`);
   }
 
   const carregarLeads = useCallback(async (canal: Canal, pagina: number, ordem: "recente" | "quente") => {
