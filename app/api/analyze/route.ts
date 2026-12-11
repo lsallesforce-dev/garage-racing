@@ -93,7 +93,7 @@ export async function POST(req: NextRequest) {
       "ano_modelo": number,
       "condicao": "0KM ou USADO",
       "local": "CONCESSIONÁRIA ou PÁTIO",
-      "preco_sugerido": number,
+      "preco_sugerido": "number ou null — SÓ se o vendedor falou o preço no áudio ou ele aparece escrito no vídeo. NUNCA estime pela FIPE ou pelo mercado: sem preço dito, null",
       "parcelas": "string (ex: A partir de R$ 488 no consórcio)",
       "quilometragem_estimada": number,
       "cor": "string",
@@ -174,7 +174,10 @@ export async function POST(req: NextRequest) {
       // Campos escalares — só preenche se vazio
       const scalarFields = [
         "marca", "modelo", "versao", "ano_modelo", "condicao", "local",
-        "preco_sugerido", "parcelas", "quilometragem_estimada", "cor",
+        // preco_sugerido NÃO entra: preço é decisão da loja. A IA chutava um valor
+        // (Zafira da APROVE, 11/12: R$ 35.900 inventado, o certo era 40.900) e ele
+        // ia pro estoque, pra IA do WhatsApp e pros anúncios.
+        "parcelas", "quilometragem_estimada", "cor",
         "combustivel", "motor", "categoria", "tipo_banco", "estado_pneus",
         "final_placa", "detalhes_inspecao", "transcricao_vendedor", "tags_busca",
       ];
